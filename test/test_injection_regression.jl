@@ -157,7 +157,11 @@ function run_injection_regression_tests()
 
     # ---- Gamma = 1.0 (flat spectrum) ----
     @testset "Injection gamma=1.0" begin
-        @test isapprox(r1.mean_log_e, 7.228, atol=0.02)
+        # mean_log_e only depends on the energy sampler, not on the propagation: for
+        # E^-1 on [3e5, 1e9] GeV, <log10 E> = 7.2386 with sd 1.017, so ~4200 valid
+        # events give σ = 0.016. Centred on the analytic value with ~3σ (the old
+        # 7.228 ± 0.02 was one seed's draw, ~1σ wide, and tripped on any RNG change).
+        @test isapprox(r1.mean_log_e, 7.239, atol=0.05)
         @test isapprox(r1.frac_successful, 0.418, atol=0.02)
         # Decimated mesh has gaps so more taus exit in air than with the full mesh
         @test isapprox(r1.frac_in_air, 0.086, atol=0.01)
@@ -165,6 +169,7 @@ function run_injection_regression_tests()
 
     # ---- Gamma = 2.0 (steeper spectrum) ----
     @testset "Injection gamma=2.0" begin
+        # Analytic <log10 E> for E^-2 on [3e5, 1e9] GeV is 5.9104 (sd 0.430, σ = 0.007).
         @test isapprox(r2.mean_log_e, 5.910, atol=0.02)
         @test isapprox(r2.frac_successful, 0.419, atol=0.02)
         @test isapprox(r2.frac_in_air, 0.058, atol=0.01)
@@ -211,11 +216,16 @@ function run_injection_regression_tests()
     init_proposal(Dict("tablespath" => tables_path, "vcut" => 0.5))
 
     @testset "Post-propagation in-air fraction" begin
-        # Baselined 2026-09-03 against TauRunner main (>= icecube/TauRunner#72, 2026-07-22),
-        # which fixed a bug in TR's detection of tau decays.
+        # Re-baselined 2026-11-29 with the v1.1 pins of PROPOSAL and TauRunner, from 10 seeds
+        # (this test's 925 and 1–9), each with the 1000 injections used here (~420 taus):
+        #   gamma = 1: 0.2025 ± 0.007 without the forced-injection fixes, 0.2054 ± 0.009 with them
+        #   gamma = 2: 0.1863 ± 0.005 without,                              0.1845 ± 0.005 with
+        # so the fixes don't move this fraction measurably (upstream taus born inside their box
+        # were only ~0.3 % of events). One run scatters by ~0.02 (binomial, ~420 taus), so the
+        # tolerance is ~3σ; it catches gross changes, not percent-level ones.
         for (gamma, fstates, expected_frac) in [
-            (1.0, fstates_g1, 0.240),  
-            (2.0, fstates_g2, 0.205)   
+            (1.0, fstates_g1, 0.20),
+            (2.0, fstates_g2, 0.185)
         ]
             n_prop_air = 0
             for (j, fs) in enumerate(fstates)
@@ -226,7 +236,7 @@ function run_injection_regression_tests()
             end
             frac_prop_air = n_prop_air / length(fstates)
             @info "Post-propagation in-air fraction" gamma frac_prop_air n_prop_air n=length(fstates)
-            @test isapprox(frac_prop_air, expected_frac, atol=0.02)
+            @test isapprox(frac_prop_air, expected_frac, atol=0.06)
         end
     end
 

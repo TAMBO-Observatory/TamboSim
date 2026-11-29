@@ -25,16 +25,20 @@ jobs:
         uses: actions/cache@v6
         with:
           path: resources/proposal_tables
-          key: proposal-tables-v1
+          # v2 adds the deep-Earth leg's tables (coarse cuts, one per PREM shell density)
+          key: proposal-tables-v2
 
       - name: Download PROPOSAL tables from release
         if: steps.proposal-cache.outputs.cache-hit != 'true'
         run: |
-          gh release download proposal-tables-v1 \
-            --repo TAMBO-Observatory/TAMBOSim \
-            --pattern "proposal_tables.tar.gz" \
-            --dir /tmp
-          tar -xzf /tmp/proposal_tables.tar.gz -C resources/
+          if gh release download proposal-tables-v2 \
+               --repo TAMBO-Observatory/TamboSim \
+               --pattern "proposal_tables.tar.gz" \
+               --dir /tmp; then
+            tar -xzf /tmp/proposal_tables.tar.gz -C resources/
+          else
+            echo "::warning::No proposal-tables-v2 release yet; the tests will build the tables"
+          fi
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 

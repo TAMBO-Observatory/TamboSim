@@ -21,9 +21,15 @@ import TamboSim: _ColumnDepthProfile, _e_of_Xcd, _Xcd_of_e, _neutrino_endcap, pa
               _build_column_depth_profile, compute_density_prem, AIR_DENSITY,
               propagation_anomalies, reset_propagation_anomalies!,
               precompute_detector_properties, inject_neutrino_event, CrossSection,
-              init_proposal, ParticleType, _cc_interaction, _vertex_column_depth
+              init_proposal, ParticleType, _cc_interaction, _vertex_column_depth,
+              compute_density_prem, _build_column_depth_profile, _dist_from_end,
+              propagate_through_the_earth!, _neutrino_macrostep, _charged_macrostep,
+              endcap_column_depth, endcap_decay_length, compute_density,
+              sample_detector_point, validate_earth_trajectory,
+              ROCK_DENSITY, AIR_DENSITY
 
 const PP = TamboSim.PP
+const TR = TamboSim.TR
 const JSON3 = TamboSim.JSON3
 
 "Synthetic three-segment profile: 2 km at 2.6, 3 km at 5.0, 4 km at 11.0 g/cm³."
@@ -35,6 +41,163 @@ function _synthetic_profile()
         push!(Xcd, Xcd[k-1] + uconvert(u"g/cm^2", ρ[k] * (e_bkpt[k] - e_bkpt[k-1])))
     end
     return _ColumnDepthProfile(e_bkpt, Xcd, ρ, e_bkpt[end], Xcd[end])
+end
+
+"""
+    _trace_trajectory(chord_lo, chord_hi, prem, bvh, cs, detector_region, detector_props, as)
+        -> (d, ixs)
+
+The first seeded trajectory whose Earth-entry-to-END chord lies in
+`[chord_lo, chord_hi]`, traced exactly as `_inject_neutrino_event_impl` traces it
+(sampled direction, visible detector point, masked backward ray). `d` is the
+neutrino direction and `ixs` the intersection list the loop is handed.
+"""
+function _trace_trajectory(chord_lo, chord_hi, prem, bvh, cs, detector_region, detector_props, as)
+    Random.seed!(20260822)
+    for _ in 1:20_000
+        d = rand(as, cs)
+        p, _ = sample_detector_point(detector_props.triangles, detector_props.normals,
+                                     detector_props.areas, detector_props.bvh, d, cs, 1e-6u"m")
+        isnothing(p) && continue
+        ixs, _ = validate_earth_trajectory(prem, bvh, detector_region, p, reverse(d))
+        isnothing(ixs) && continue
+        chord_lo <= last(ixs).distance - first(ixs).distance <= chord_hi && return d, ixs
+    end
+    error("no trajectory with a chord in [$chord_lo, $chord_hi]")
+end
+
+"""
+    _replay_chain(particle, ixs, end_point, prem, bvh, seed) -> (finals, steps, prof)
+
+Run `propagate_through_the_earth!`'s work stack by hand, seeded the same way,
+recording every macro-step as `(input, result)`. The finals must match the
+driver's; the steps let a test check each macro-step's contract on a real chain.
+"""
+function _replay_chain(particle, ixs, end_point, prem, bvh, seed)
+    rng = Random.MersenneTwister(seed)
+    PP.set_random_seed(Int32(mod(seed, typemax(Int32))))
+    revd = reverse(particle.direction)
+    prof = _build_column_depth_profile(ixs, TamboSim._tr_earth[], prem, revd)
+    stack = [particle]
+    finals = typeof(particle)[]
+    steps = []
+    while !isempty(stack)
+        p = pop!(stack)
+        r = TamboSim._is_neutrino(p.pdg) ?
+            _neutrino_macrostep(p, prof, end_point, revd, TamboSim._tr_xs[], rng) :
+            _charged_macrostep(p, end_point, prem, bvh)
+        push!(steps, (p, r))
+        r.final !== nothing && push!(finals, r.final)
+        append!(stack, r.pushes)
+    end
+    return finals, steps, prof
+end
+
+"What one macro-step did, from its input `p` and result `r`."
+function _step_kind(p, r)
+    if TamboSim._is_neutrino(p.pdg)
+        r.final !== nothing && return r.final === p ? :nu_in_box : :nu_to_edge
+        isempty(r.pushes) && return :nu_killed
+        return r.pushes[1].pdg == p.pdg ? :nc : :cc
+    end
+    r.final !== nothing && return r.final === p ? :lepton_in_box : :lepton_to_edge
+    return isempty(r.pushes) ? :lepton_killed : :regenerated
+end
+
+"Box length, as a distance from END, of the box `p` stops in."
+function _box_length(p, prof)
+    abspdg = abs(Int(p.pdg))
+    if TamboSim._is_neutrino(p.pdg)
+        tr_p = TR.Particle(TR.ParticleType(Int(p.pdg)), ustrip(u"eV", p.energy), 0.0, TamboSim._tr_xs[])
+        return _e_of_Xcd(prof, endcap_column_depth(tr_p))
+    end
+    return abspdg == 15 ? endcap_decay_length(p) :
+                          uconvert(u"m", endcap_column_depth(p) / ROCK_DENSITY)
+end
+
+"""
+    _chain_violations(steps, prof, end_point, revd) -> Vector{String}
+
+Every way the replayed `steps` break a macro-step's contract; empty when none do.
+Neutrino box edges are exact (the loop places them); charged-lepton edges come
+out of PROPOSAL's capped transport, so they get `_SEGMENT_CAP_TOL`.
+"""
+function _chain_violations(steps, prof, end_point, revd)
+    tol = 1e-3u"m"
+    bad = String[]
+    dist(q) = _dist_from_end(end_point, q.position)
+    for (p, r) in steps
+        kind = _step_kind(p, r)
+        box = _box_length(p, prof)
+        note(msg) = push!(bad, "$kind ($(p.pdg) at $(dist(p)), $(p.energy)): $msg")
+        out = r.final === nothing ? r.pushes : [r.final; r.pushes]
+        length(r.pushes) <= 1 || note("more than one follow-on particle")
+        for q in out
+            # On the injection ray, between END and the step's start, no energy gained.
+            # Current behaviour, possibly unintended: a regenerated ν_τ keeps
+            # PROPOSAL's decay-product direction (~µrad off the ray), so a τ born
+            # from it is transported off the ray; the drift stays well under `tol`.
+            norm((q.position - (dist(q) * revd + end_point)).point) <= tol || note("left the ray")
+            dist(q) <= dist(p) + tol || note("moved away from END")
+            q.energy <= p.energy || note("gained energy")
+        end
+        if kind in (:nu_in_box, :lepton_in_box)
+            dist(p) <= box + tol || note("in-box exit from outside the box")
+        elseif kind == :nu_to_edge
+            (r.final.pdg == p.pdg && r.final.energy == p.energy) || note("final is not the input neutrino")
+            isapprox(dist(r.final), box; atol=tol) || note("final not at the box edge $box")
+        elseif kind == :lepton_to_edge
+            r.final.pdg == p.pdg || note("final changed flavour")
+            isapprox(dist(r.final), box; atol=_SEGMENT_CAP_TOL) || note("final not at the box edge $box")
+        elseif kind == :cc
+            abs(Int(r.pushes[1].pdg)) == abs(Int(p.pdg)) - 1 || note("CC pushed $(r.pushes[1].pdg)")
+            dist(r.pushes[1]) > box || note("interacted inside its box")
+        elseif kind == :nc
+            dist(r.pushes[1]) > box || note("interacted inside its box")
+        elseif kind == :regenerated
+            (abs(Int(p.pdg)) == 15 && abs(Int(r.pushes[1].pdg)) == 16) || note("not a τ → ν_τ regeneration")
+            dist(r.pushes[1]) >= box - _SEGMENT_CAP_TOL || note("decayed inside its box")
+        elseif kind == :nu_killed
+            abs(Int(p.pdg)) == 12 || note("only a ν_e CC may end a neutrino chain")
+        elseif kind == :lepton_killed
+            abs(Int(p.pdg)) == 13 || note("only a muon may end a charged-lepton chain")
+        end
+    end
+    return bad
+end
+
+_same_particle(a, b) =
+    a.pdg == b.pdg && a.energy == b.energy && a.position.point == b.position.point
+
+"""
+    _run_chains(nu, ixs, prem, bvh, seeds) -> (kinds, violations, finals)
+
+Drive `nu` through `propagate_through_the_earth!` once per seed, and check each
+run against its replay (same finals, same seed gives the same answer) and each
+replayed step against its contract. Returns the set of step kinds seen, all
+contract violations, and the driver's finals for each seed.
+"""
+function _run_chains(nu, ixs, prem, bvh, seeds)
+    end_point = first(ixs).point
+    revd = reverse(nu.direction)
+    kinds = Set{Symbol}()
+    violations = String[]
+    all_finals = Vector{typeof(nu)}[]
+    for seed in seeds
+        finals = propagate_through_the_earth!(nu, ixs, end_point, prem, bvh, seed)
+        again = propagate_through_the_earth!(nu, ixs, end_point, prem, bvh, seed)
+        replayed, steps, prof = _replay_chain(nu, ixs, end_point, prem, bvh, seed)
+        push!(all_finals, finals)
+        (length(again) == length(finals) && all(_same_particle.(again, finals))) ||
+            push!(violations, "seed $seed: not deterministic")
+        (length(replayed) == length(finals) && all(_same_particle.(replayed, finals))) ||
+            push!(violations, "seed $seed: driver and replay disagree")
+        for (p, r) in steps
+            push!(kinds, _step_kind(p, r))
+        end
+        append!(violations, "seed $seed: " .* _chain_violations(steps, prof, end_point, revd))
+    end
+    return kinds, violations, all_finals
 end
 
 function run_propagate_through_earth_tests()
@@ -265,11 +428,18 @@ function run_propagate_through_earth_tests()
 
         ρ = _prem_segment_densities(muon, ixs, prem)
         @test length(ρ) == length(ixs)
-        # Every value is a physical PREM density, and none is a stand-in constant.
-        @test all(2.5u"g/cm^3" .<= ρ .<= 13.1u"g/cm^3")
-        # The trajectory enters the Earth, so at least one segment must be denser
-        # than the crust — otherwise the override is not doing anything.
-        @test maximum(ρ) > 2.7u"g/cm^3"
+        # `_prem_segment_densities` is medium-blind: it hands back a PREM shell
+        # density for every segment, and `_run_proposal_segments` keeps air at its
+        # nominal density. So only the rock segments must carry PREM densities;
+        # "Deep leg selects PREM-density propagators" checks what air gets.
+        is_rock = compute_density(ixs, muon.direction) .> 1u"g/cm^3"
+        @test count(is_rock) > 1
+        @test any(.!is_rock)      # this ray crosses an air gap near the detector too
+        # Every rock value is a physical PREM density, and none is a stand-in constant.
+        @test all(2.5u"g/cm^3" .<= ρ[is_rock] .<= 13.1u"g/cm^3")
+        # The trajectory enters the Earth, so at least one rock segment must be
+        # denser than the crust — otherwise the override is not doing anything.
+        @test maximum(ρ[is_rock]) > 2.7u"g/cm^3"
     end
 
     @testset "Bounded segment stepping reports :reached_cap" begin
@@ -292,5 +462,252 @@ function run_propagate_through_earth_tests()
             _run_proposal_segments(muon, prem, bvh; deep=true)
         @test unbounded_reason in (:exited, :decayed)
         @test norm((unbounded.position - muon.position).point) > cap
+    end
+
+    # ---- The loop itself, on trajectories traced as injection traces them ----
+
+    earth = TamboSim._tr_earth[]
+    trace(lo, hi) = _trace_trajectory(lo, hi, prem, bvh, cs, d_frame["detector_region"],
+                                      detector_props, as)
+    d_deep,  ixs_deep  = trace(5000.0u"km", 9000.0u"km")   # down into the mantle
+    d_mid,   ixs_mid   = trace(150.0u"km", 400.0u"km")     # crust only
+    d_short, ixs_short = trace(30.0u"km", 100.0u"km")      # a few muon boxes at most
+
+    @testset "Column-depth profile along a traced ray" begin
+        ixs = ixs_deep
+        END = first(ixs).point
+
+        ρ = compute_density_prem(ixs, earth, prem)
+        @test length(ρ) == length(ixs)
+        @test ρ[1] == 0.0u"g/cm^3"     # the detector-point-to-END stub carries no medium
+        @test all(0.0u"g/cm^3" .<= ρ .<= 13.1u"g/cm^3")
+        @test maximum(ρ) > 3.3u"g/cm^3"   # the chord reaches the mantle
+
+        prof = _build_column_depth_profile(ixs, earth, prem, reverse(d_deep))
+        # Rock keeps its PREM density; segments the terrain reads as air (a valley
+        # between ridges) keep the air density.
+        air = compute_density(ixs, reverse(d_deep)) .== AIR_DENSITY
+        air[1] = false                 # the stub before END is never reassigned
+        @test prof.ρ == ifelse.(air, AIR_DENSITY, ρ)
+        @test prof.e_bkpt[1] == 0.0u"m"
+        @test prof.Xcd[1] == 0.0u"g/cm^2"
+        @test issorted(prof.e_bkpt)
+        @test issorted(prof.Xcd)
+        @test prof.L_track == prof.e_bkpt[end]
+        @test prof.Xcd_total == prof.Xcd[end]
+
+        # Breakpoints are geometric distances from END, the same measure the loop
+        # applies to particle positions with `_dist_from_end`.
+        for k in eachindex(ixs)
+            @test prof.e_bkpt[k] ≈ _dist_from_end(END, ixs[k].point) rtol=1e-9 atol=1e-3u"m"
+        end
+
+        # Column depth is Σ density × segment length, with the lengths taken from
+        # the intersection points rather than from their recorded distances.
+        seg = [norm((ixs[k].point - ixs[k-1].point).point) for k in 2:length(ixs)]
+        X = cumsum([uconvert(u"g/cm^2", prof.ρ[k+1] * seg[k]) for k in eachindex(seg)])
+        for k in eachindex(X)
+            @test prof.Xcd[k+1] ≈ X[k] rtol=1e-9
+        end
+
+        # The two maps invert each other at every breakpoint and mid-segment.
+        mids = [(prof.e_bkpt[k-1] + prof.e_bkpt[k]) / 2 for k in 2:length(ixs)]
+        for e in [prof.e_bkpt; mids]
+            @test _e_of_Xcd(prof, _Xcd_of_e(prof, e)) ≈ e rtol=1e-9 atol=1e-3u"m"
+        end
+        for f in (0.0, 1e-6, 1e-3, 0.1, 0.5, 0.9, 1.0)
+            X = f * prof.Xcd_total
+            @test _Xcd_of_e(prof, _e_of_Xcd(prof, X)) ≈ X rtol=1e-9 atol=1e-3u"g/cm^2"
+        end
+    end
+
+    @testset "propagate_through_the_earth!: ν_τ" begin
+        reset_propagation_anomalies!()
+        nu = Particle(ParticleType(16), 3e8u"GeV", last(ixs_mid).point, d_mid)
+        kinds, violations, finals = _run_chains(nu, ixs_mid, prem, bvh, 1:100)
+
+        # At most one final per chain, every macro-step within its contract, and
+        # each run reproducible from its seed (see `_run_chains`).
+        @test all(length.(finals) .<= 1)
+        @test isempty(violations)
+        @test all(f -> all(q -> abs(Int(q.pdg)) in (15, 16), f), finals)
+
+        # The seeds reach every branch a ν_τ chain has at this energy.
+        @test :nu_to_edge in kinds       # uninteracted ν_τ stops at its box edge
+        @test :nc in kinds
+        @test :cc in kinds
+        @test :regenerated in kinds      # τ decays short of its box → ν_τ
+        @test :lepton_in_box in kinds    # τ born inside its box is a final state
+        @test any(f -> !isempty(f) && f[1].pdg == ParticleType(15), finals)
+        @test any(f -> !isempty(f) && f[1].pdg == ParticleType(16), finals)
+        @test isempty(propagation_anomalies())
+    end
+
+    @testset "Charged-lepton macrostep stops at its box edge" begin
+        END = first(ixs_mid).point
+        revd = reverse(d_mid)
+        at(pdg, E, e) = Particle(ParticleType(pdg), E, e * revd + END, d_mid)
+        dist(q) = _dist_from_end(END, q.position)
+
+        # A tau just outside its box is carried to the edge by capped transport
+        # and is a final state there, having lost energy on the way.
+        box = endcap_decay_length(at(15, 1e8u"GeV", 0.0u"m"))
+        tau = at(15, 1e8u"GeV", box + 50.0u"m")
+        PP.set_random_seed(Int32(1))
+        r = _charged_macrostep(tau, END, prem, bvh)
+        @test r.final !== nothing
+        @test isempty(r.pushes)
+        @test r.final.pdg == tau.pdg
+        @test dist(r.final) ≈ box atol=1e-3u"m"
+        @test r.final.energy < tau.energy
+
+        # Inside its box it is a final state as it stands.
+        inside = at(15, 1e8u"GeV", box - 50.0u"m")
+        r = _charged_macrostep(inside, END, prem, bvh)
+        @test r.final === inside
+        @test isempty(r.pushes)
+
+        # Far outside its box it decays first and hands on its ν_τ, placed at the
+        # decay vertex: between its start and its box edge.
+        box = endcap_decay_length(at(15, 1e6u"GeV", 0.0u"m"))
+        tau = at(15, 1e6u"GeV", box + 5.0u"km")
+        PP.set_random_seed(Int32(1))
+        r = _charged_macrostep(tau, END, prem, bvh)
+        @test r.final === nothing
+        @test length(r.pushes) == 1
+        @test r.pushes[1].pdg == ParticleType(16)
+        @test box < dist(r.pushes[1]) < dist(tau)
+        @test r.pushes[1].energy < tau.energy
+
+        # A muon's box is its rock range as a length; it too stops at the edge.
+        box = uconvert(u"m", endcap_column_depth(at(13, 1e6u"GeV", 0.0u"m")) / ROCK_DENSITY)
+        mu = at(13, 1e6u"GeV", box + 50.0u"m")
+        PP.set_random_seed(Int32(1))
+        r = _charged_macrostep(mu, END, prem, bvh)
+        @test r.final !== nothing
+        @test r.final.pdg == mu.pdg
+        @test dist(r.final) ≈ box atol=1e-3u"m"
+
+        # A muon that ranges out short of its box is killed: no final, no ν_μ.
+        box = uconvert(u"m", endcap_column_depth(at(13, 10.0u"GeV", 0.0u"m")) / ROCK_DENSITY)
+        mu = at(13, 10.0u"GeV", box + 5.0u"km")
+        PP.set_random_seed(Int32(1))
+        r = _charged_macrostep(mu, END, prem, bvh)
+        @test r.final === nothing
+        @test isempty(r.pushes)
+    end
+
+    @testset "propagate_through_the_earth!: ν_μ and ν_e" begin
+        reset_propagation_anomalies!()
+
+        # ν_μ on a chord about two muon boxes long: a CC muon is born inside its
+        # box, or outside it and either carried to the edge or ranged out.
+        numu = Particle(ParticleType(14), 1e10u"GeV", last(ixs_short).point, d_short)
+        kinds, violations, finals = _run_chains(numu, ixs_short, prem, bvh, 1:100)
+        @test isempty(violations)
+        @test all(length.(finals) .<= 1)
+        @test all(f -> all(q -> abs(Int(q.pdg)) in (13, 14), f), finals)
+        @test :nu_to_edge in kinds
+        @test :nc in kinds
+        @test :cc in kinds
+        @test :lepton_to_edge in kinds   # a μ final at the μ box edge
+        @test :lepton_in_box in kinds
+        @test :lepton_killed in kinds    # μ ranged out: the chain ends empty
+        @test any(f -> !isempty(f) && f[1].pdg == ParticleType(13), finals)
+        @test any(isempty, finals)
+
+        # ν_e: TauRunner marks the CC electron dead, so a CC ends the chain with
+        # no final state and no charged lepton is ever handed on.
+        nue = Particle(ParticleType(12), 1e10u"GeV", last(ixs_mid).point, d_mid)
+        kinds_e, violations, finals_e = _run_chains(nue, ixs_mid, prem, bvh, 1:20)
+        @test isempty(violations)
+        @test :nu_killed in kinds_e
+        @test :cc ∉ kinds_e
+        @test any(isempty, finals_e)
+        @test all(f -> all(q -> q.pdg == ParticleType(12), f), finals_e)
+
+        # Killed and ranged-out chains are ordinary culls, not anomalies.
+        @test isempty(propagation_anomalies())
+    end
+
+    @testset "A hair short of the cap is :reached_cap" begin
+        # A muon just inside the mountain on the detector side: its forward ray
+        # crosses rock, the valley, and rock again before the segments run out.
+        END = first(ixs_deep).point
+        mu = Particle(ParticleType(13), 1e7u"GeV", 500.0u"m" * reverse(d_deep) + END, d_deep)
+        total = last(intersect_all(prem, bvh, Ray(mu))).distance
+        travelled(fs) = norm((fs.position - mu.position).point)
+
+        # Cap 0.5 m past the last segment, as when the injection trace and this
+        # lepton's forward trace disagree by a hair. Every segment runs in full,
+        # none is capped, and the stepper still reports the cap as reached.
+        PP.set_random_seed(Int32(7))
+        _, _, _, near, near_reason = _run_proposal_segments(mu, prem, bvh;
+            max_distance=total + 0.5 * _SEGMENT_CAP_TOL, deep=true)
+        @test near_reason == :reached_cap
+        @test travelled(near) ≈ total atol=1e-3u"m"   # stopped short of the cap
+
+        # Beyond the tolerance the same transport is exhaustion again.
+        PP.set_random_seed(Int32(7))
+        _, _, _, far, far_reason = _run_proposal_segments(mu, prem, bvh;
+            max_distance=total + 2 * _SEGMENT_CAP_TOL, deep=true)
+        @test far_reason == :exited
+        @test _same_particle(far, near)   # only the label differs
+    end
+
+    @testset "Deep leg selects PREM-density propagators" begin
+        cache = TamboSim._deep_propagator_cache
+        key(id, ρ) = (id, round(ustrip(u"g/cm^3", ρ), sigdigits=6))
+        END = first(ixs_deep).point
+
+        # A muon at the deepest point of a long chord, capped inside its shell, so
+        # exactly one segment in one PREM shell is propagated.
+        L = last(ixs_deep).distance - first(ixs_deep).distance
+        mu = Particle(ParticleType(13), 1e6u"GeV", (L / 2) * reverse(d_deep) + END, d_deep)
+        fx = intersect_all(prem, bvh, Ray(mu))
+        ρ_shell = _prem_segment_densities(mu, fx, prem)[1]
+        @test ρ_shell > 3.3u"g/cm^3"      # mantle, nothing like crustal rock
+        @test fx[1].distance > 1.0u"km"   # the cap falls inside that segment
+
+        empty!(cache)
+        PP.set_random_seed(Int32(11))
+        _, _, _, fs, reason = _run_proposal_segments(mu, prem, bvh; max_distance=1.0u"km", deep=true)
+        @test reason == :reached_cap
+        # The deep call built the propagator for that shell's density, and none
+        # for StandardRock's nominal density...
+        @test Set(keys(cache)) == Set([key(13, ρ_shell)])
+        # ...and used it: the same seed through that propagator by hand gives the
+        # same muon, and through a nominal-density one it does not.
+        function by_hand(rho)
+            PP.set_random_seed(Int32(11))
+            dir = mu.direction.point
+            st = PP.ParticleState(PP.PARTICLE_TYPE_MUMINUS, 0.0, 0.0, 0.0, dir[1], dir[2], dir[3],
+                                  ustrip(u"MeV", mu.energy); time=0.0, propagated_distance=0.0)
+            res = PP.propagate(deep_propagator(13, rho), st; max_distance=1e5, min_energy=0.0)
+            return PP.get_energy(PP.get_final_state(res)) * u"MeV"
+        end
+        @test fs.energy ≈ by_hand(ustrip(u"g/cm^3", ρ_shell)) rtol=1e-12
+        @test !(fs.energy ≈ by_hand(ustrip(u"g/cm^3", ROCK_DENSITY)))
+        # The near-detector propagators are a separate cache.
+        empty!(cache)
+        _run_proposal_segments(mu, prem, bvh; max_distance=1.0u"km")
+        @test isempty(cache)
+
+        # Near the detector the ray alternates rock and valley air: rock segments
+        # take their PREM shell density and air keeps its nominal density, so no
+        # segment runs at StandardRock's 2.65 g/cm³.
+        mu = Particle(ParticleType(13), 1e7u"GeV", 500.0u"m" * reverse(d_deep) + END, d_deep)
+        fx = intersect_all(prem, bvh, Ray(mu))
+        is_rock = compute_density(fx, mu.direction) .> 1u"g/cm^3"
+        ρ_prem = _prem_segment_densities(mu, fx, prem)
+        @test any(is_rock)
+        @test any(.!is_rock)
+        PP.set_random_seed(Int32(3))
+        _, _, _, _, reason = _run_proposal_segments(mu, prem, bvh; deep=true)
+        @test reason == :exited           # every segment was propagated
+        @test Set(keys(cache)) ==
+              Set(key(13, is_rock[k] ? ρ_prem[k] : AIR_DENSITY) for k in eachindex(fx))
+        @test haskey(cache, key(13, AIR_DENSITY))
+        @test !haskey(cache, key(13, ROCK_DENSITY))
     end
 end

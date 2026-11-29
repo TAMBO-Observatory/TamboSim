@@ -641,8 +641,9 @@ end
 Unified injection entrypoint. Reads `config["strategy"]` and dispatches
 to the matching backend:
 
-- `"NeutrinoInjection"`   → [`inject_neutrinos!`](@ref)
-- `"CosmicRayInjection"`  → [`inject_cosmicrays!`](@ref)
+- `"NeutrinoInjection"`       → [`inject_neutrinos!`](@ref)
+- `"MuonNeutrinoInjection"`   → [`inject_neutrinos!`](@ref) (same physics; routes muon to CORSIKA directly)
+- `"CosmicRayInjection"`      → [`inject_cosmicrays!`](@ref)
 
 Errors loudly if `strategy` is missing or not recognized. The backends
 remain callable directly for tests and power users.
@@ -654,17 +655,17 @@ function inject!(
 )
     haskey(config, "strategy") || error(
         "inject!: injection config is missing required `strategy` field. " *
-        "Set it to one of \"NeutrinoInjection\" or \"CosmicRayInjection\"."
+        "Set it to one of \"NeutrinoInjection\", \"MuonNeutrinoInjection\", or \"CosmicRayInjection\"."
     )
     strategy = config["strategy"]
-    if strategy == "NeutrinoInjection"
+    if strategy == "NeutrinoInjection" || strategy == "MuonNeutrinoInjection"
         return inject_neutrinos!(frames, config; prefix=prefix)
     elseif strategy == "CosmicRayInjection"
         return inject_cosmicrays!(frames, config; prefix=prefix)
     else
         error(
             "inject!: unknown strategy \"$strategy\". " *
-            "Expected \"NeutrinoInjection\" or \"CosmicRayInjection\"."
+            "Expected \"NeutrinoInjection\", \"MuonNeutrinoInjection\", or \"CosmicRayInjection\"."
         )
     end
 end
@@ -716,11 +717,17 @@ function inject_neutrinos!(
     d_frame = m_frame.d_frame
 
     # Injection requires TauRunner and PROPOSAL to be initialized (checked once here
-    # rather than per event). tr_init runs at package load; init_proposal must be
-    # called by the caller before injection.
+    # rather than per event). tr_init runs at package load. Neutrino injection has
+    # always needed PROPOSAL (main ran it inside TauRunner); a caller that hasn't
+    # called init_proposal gets the defaults here, as main's injection did, and a
+    # later init_proposal(config["proposal"]) still replaces them.
     _tr_initialized[] || error("inject_neutrinos!: TauRunner not initialized")
+    if !is_proposal_available()
+        @info "inject_neutrinos!: PROPOSAL not initialized; calling init_proposal with defaults"
+        init_proposal(Dict{String,Any}())
+    end
     is_proposal_available() ||
-        error("inject_neutrinos!: PROPOSAL not initialized; call init_proposal(config[\"proposal\"]) first")
+        error("inject_neutrinos!: PROPOSAL library not available; neutrino injection needs it")
 
     prem            = g_frame["prem"]
     bvh             = g_frame["bvh"]
@@ -833,6 +840,10 @@ function inject_cosmicrays!(
     prefix::String="injection"
 )
     pdg = _resolve_primary_pdg(config)
+    abs(pdg) in (12, 14, 16) && error(
+        "inject_cosmicrays!: pdg=$pdg is a neutrino. Use strategy " *
+        "\"NeutrinoInjection\" or \"MuonNeutrinoInjection\" instead."
+    )
     # Canonicalize `pdg` and `altitude` onto the config before snapshotting, so
     # the M-frame snapshot (and thus build_phase_space / oneweight / any flux
     # lookup) always sees explicit values — even for A/Z configs or when

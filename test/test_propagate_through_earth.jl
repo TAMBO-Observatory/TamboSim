@@ -77,7 +77,7 @@ function _replay_chain(particle, ixs, end_point, prem, bvh, seed)
     rng = Random.MersenneTwister(seed)
     PP.set_random_seed(Int32(mod(seed, typemax(Int32))))
     revd = reverse(particle.direction)
-    prof = _build_column_depth_profile(ixs, TamboSim._tr_earth[], prem)
+    prof = _build_column_depth_profile(ixs, TamboSim._tr_earth[], prem, revd)
     stack = [particle]
     finals = typeof(particle)[]
     steps = []
@@ -427,8 +427,12 @@ function run_propagate_through_earth_tests()
         @test all(0.0u"g/cm^3" .<= ρ .<= 13.1u"g/cm^3")
         @test maximum(ρ) > 3.3u"g/cm^3"   # the chord reaches the mantle
 
-        prof = _build_column_depth_profile(ixs, earth, prem)
-        @test prof.ρ == ρ
+        prof = _build_column_depth_profile(ixs, earth, prem, reverse(d_deep))
+        # Rock keeps its PREM density; segments the terrain reads as air (a valley
+        # between ridges) keep the air density.
+        air = compute_density(ixs, reverse(d_deep)) .== AIR_DENSITY
+        air[1] = false                 # the stub before END is never reassigned
+        @test prof.ρ == ifelse.(air, AIR_DENSITY, ρ)
         @test prof.e_bkpt[1] == 0.0u"m"
         @test prof.Xcd[1] == 0.0u"g/cm^2"
         @test issorted(prof.e_bkpt)
@@ -445,7 +449,7 @@ function run_propagate_through_earth_tests()
         # Column depth is Σ density × segment length, with the lengths taken from
         # the intersection points rather than from their recorded distances.
         seg = [norm((ixs[k].point - ixs[k-1].point).point) for k in 2:length(ixs)]
-        X = cumsum([uconvert(u"g/cm^2", ρ[k+1] * seg[k]) for k in eachindex(seg)])
+        X = cumsum([uconvert(u"g/cm^2", prof.ρ[k+1] * seg[k]) for k in eachindex(seg)])
         for k in eachindex(X)
             @test prof.Xcd[k+1] ≈ X[k] rtol=1e-9
         end

@@ -168,7 +168,11 @@ end
         d::Direction{T}
     ) where {T<:Real}
 
-Computes the final particle state after forcing an interaction.
+Computes the final particle state after forcing an interaction. The outgoing
+lepton energy is `eout` if given, else drawn from `xs`. With `sigma_tot` (the
+neutrino's CC + NC cross section) the vertex is placed as the neutrino is
+absorbed across the lepton box, more often near its far end; with the default
+`sigma_tot = 0`, uniformly in column depth.
 
 # Returns
 - `(final_state, eout, cd, density)` tuple with the interaction results.
@@ -178,25 +182,64 @@ function force_interaction_vertex(
     xs::CrossSection,
     intersections,
     cs::CoordinateSystem,
-    d::Direction{T}
+    d::Direction{T};
+    eout = rand(xs, close_state.energy),
+    sigma_tot = 0.0u"cm^2"
 ) where {T<:Real}
     revd = reverse(d)
-    eout = rand(xs, close_state.energy)
+    λ = sigma_tot > 0.0u"cm^2" ? uconvert(u"g/cm^2", ISOSCALAR_NUCLEON_MASS / sigma_tot) : Inf * u"g/cm^2"
     pdg_in = Int(close_state.pdg)
     pdg_out = pdg_in > 0 ? ParticleType(pdg_in - 1) : ParticleType(pdg_in + 1)
 
     if abs(Int(pdg_out)) == 15
         range = particle_vacuum_range(pdg_out, eout)
-        distance, cd, density = find_vertex_distance_by_distance(revd, range, intersections)
+        distance, cd, density = find_vertex_distance_by_distance(revd, range, intersections;
+                                                                  attenuation_depth = λ)
     else
         range = particle_rock_range(eout, pdg_out)
-        distance, cd, density = find_vertex_distance_by_cd(revd, range, intersections)
+        distance, cd, density = find_vertex_distance_by_cd(revd, range, intersections;
+                                                            attenuation_depth = λ)
     end
 
     pout = Coordinate(first(intersections).point.point + revd.point * distance, cs)
     final_state = Particle(pdg_out, eout, pout, d)
 
     return final_state, eout, cd, density
+end
+
+"""
+    _cc_interaction(close_state, trxs = _tr_xs[]) -> (sigma, eout, dsigma)
+
+Charged-current cross section `sigma` of `close_state`, an outgoing-lepton
+energy `eout` drawn from its differential cross section, and that differential
+cross section `dsigma` (dσ/dz at the drawn z = E_out/E_in), all from TauRunner's
+cross sections: the ones `propagate_through_the_earth!` uses to move the
+neutrino, so that the forced interaction and the natural ones share one cross
+section. The weight uses `dsigma` only through `dsigma / sigma`, the density
+`eout` was drawn from.
+"""
+function _cc_interaction(close_state::Particle, trxs = _tr_xs[])
+    E = ustrip(u"eV", close_state.energy)
+    tr_p = TR.Particle(TR.ParticleType(Int(close_state.pdg)), E, 0.0, trxs)
+    nutype = TR.Particles.nutype(tr_p)
+    sigma = TR.total_cross_section(trxs, E, nutype, :CC) / TR.units.cm^2 * u"cm^2"
+    TR.interact!(tr_p, :CC)
+    z = (tr_p.energy - TR.Particles.EMIN) / (E - TR.Particles.EMIN)      # as interact! sets the energy
+    dsigma = TR.differential_cross_section(trxs, E, z, nutype, :CC) / TR.units.cm^2 * u"cm^2"
+    return sigma, tr_p.energy / TR.units.GeV * u"GeV", dsigma
+end
+
+"""
+    _total_cross_section(nu, trxs = _tr_xs[]) -> Quantity{cm^2}
+
+CC + NC cross section of the neutrino `nu` from TauRunner's cross sections, the
+one that sets how fast the propagation absorbs it.
+"""
+function _total_cross_section(nu::Particle, trxs = _tr_xs[])
+    E = ustrip(u"eV", nu.energy)
+    nutype = Int(nu.pdg) < 0 ? "nubar" : "nu"
+    sigma = TR.total_cross_section(trxs, E, nutype, :CC) + TR.total_cross_section(trxs, E, nutype, :NC)
+    return sigma / TR.units.cm^2 * u"cm^2"
 end
 
 """
@@ -246,10 +289,22 @@ function _inject_neutrino_event_impl(
     earth_entry = last(intersections).point
     initial_state = Particle(ParticleType(pdg), initial_energy, earth_entry, d)
 
+    # END of the track: the detector-side (closest) intersection. Computed once
+    # and handed to the through-Earth step so it references the same point that
+    # force_interaction_vertex independently reads as `first(intersections)`.
+    end_point = first(intersections).point
+
     local close_state, final_state, point
     try
-        # Propagate through Earth via TauRunner interface
-        close_state = taurunner_interface(initial_state, intersections, tr_seed)
+        # Propagate through Earth
+        finals = propagate_through_the_earth!(initial_state, intersections, end_point, prem, bvh, tr_seed)
+
+        # NeutrinoInjection carries a single injection_final_state.
+        length(finals) > 1 &&
+            error("_inject_neutrino_event_impl: propagate_through_the_earth! returned " *
+                  "$(length(finals)) final states; NeutrinoInjection supports one")
+        # Empty (chain killed / absorbed / crossed no medium) -> null -> dropped below.
+        close_state = isempty(finals) ? Particle(T) : finals[1]
 
         # Handle null particle from failed propagation
         if isnan(close_state.energy)
@@ -271,16 +326,19 @@ function _inject_neutrino_event_impl(
             return initial_state, close_state, Particle(T), nothing
         end
 
-        # Force interaction for neutrino output
+        # Force interaction for neutrino output. force_interaction_vertex derives
+        # END internally as first(intersections).point — the through-Earth step above
+        # now uses the same end point, for consistency. The CC cross section and the
+        # lepton energy come from the cross sections the through-Earth step used.
+        sigma, eout, dsigma = _cc_interaction(close_state)
+        sigma_tot = _total_cross_section(close_state)
         final_state, eout, cd, density = force_interaction_vertex(
-            close_state, xs, intersections, cs, d
+            close_state, xs, intersections, cs, d; eout, sigma_tot
         )
 
-        sigma  = xs(close_state.energy)
-        dsigma = xs(close_state.energy, eout)
         point = ForcedNeutrinoInteractionPoint(
             initial_energy, theta, phi, area,
-            cd |> u"g/cm^2", density, sigma, dsigma,
+            cd |> u"g/cm^2", density, sigma, dsigma, sigma_tot,
         )
     catch e
         @warn "Runtime error during event injection, returning null result" exception=(e, catch_backtrace())
@@ -657,6 +715,19 @@ function inject_neutrinos!(
 )
     g_frame, m_frame, q_frames = _setup_injection(frames, config, prefix, "inject_neutrinos!")
     d_frame = m_frame.d_frame
+
+    # Injection requires TauRunner and PROPOSAL to be initialized (checked once here
+    # rather than per event). tr_init runs at package load. Neutrino injection has
+    # always needed PROPOSAL (main ran it inside TauRunner); a caller that hasn't
+    # called init_proposal gets the defaults here, as main's injection did, and a
+    # later init_proposal(config["proposal"]) still replaces them.
+    _tr_initialized[] || error("inject_neutrinos!: TauRunner not initialized")
+    if !is_proposal_available()
+        @info "inject_neutrinos!: PROPOSAL not initialized; calling init_proposal with defaults"
+        init_proposal(Dict{String,Any}())
+    end
+    is_proposal_available() ||
+        error("inject_neutrinos!: PROPOSAL library not available; neutrino injection needs it")
 
     prem            = g_frame["prem"]
     bvh             = g_frame["bvh"]

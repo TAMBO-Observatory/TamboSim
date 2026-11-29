@@ -1,4 +1,5 @@
 include("testsetup.jl")
+import TamboSim: EMinus   # used below; don't rely on another suite having imported it
 """
 Tests for the top-level simulation API:
   - inject!            frame creation, parent wiring, config storage

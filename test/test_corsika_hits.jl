@@ -96,7 +96,7 @@ function run_corsika_hits_tests()
                 q["corsika_directories"] = shower_dirs
             end
 
-            cfg = Dict{String,Any}("note" => "test run")
+            cfg = Dict{String,Any}("dethin_epsilon" => 0.15)   # the default value
             read_corsika_hits!(frames, cfg)
 
             # M-frame provenance stamp under default prefix.

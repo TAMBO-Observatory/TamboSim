@@ -84,6 +84,23 @@ function _event_hits(event_dir, cs, det_bvh, topo_bvh)
 end
 
 """
+    CORSIKA_HITS_CONFIG_KEYS
+
+The keys `[corsika_hits]` may hold, i.e. those [`read_corsika_hits!`](@ref)
+reads. [`check_corsika_hits_config`](@ref) rejects any other key.
+"""
+const CORSIKA_HITS_CONFIG_KEYS = ("dethin", "seed", "dethin_epsilon", "dethin_s_min", "dethin_s_max")
+
+"""
+    check_corsika_hits_config(config::AbstractDict) -> nothing
+
+Throw an error naming any key of a `[corsika_hits]` table not in
+[`CORSIKA_HITS_CONFIG_KEYS`](@ref).
+"""
+check_corsika_hits_config(config::AbstractDict) =
+    _check_config_keys("[corsika_hits]", config, CORSIKA_HITS_CONFIG_KEYS)
+
+"""
     read_corsika_hits!(frames::TamboFrames, config::Dict=Dict{String,Any}();
                        cs=nothing, prefix::String="corsika_hits") -> nothing
 
@@ -153,6 +170,7 @@ function read_corsika_hits!(
     cs=nothing,
     prefix::String="corsika_hits",
 )
+    check_corsika_hits_config(config)
     m_frame = _get_last_frame(frames, 'M')
     g_frame = m_frame.g_frame
     d_frame = m_frame.d_frame

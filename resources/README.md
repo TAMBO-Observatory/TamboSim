@@ -29,8 +29,8 @@ unknown keys in its own table (in `[injection]`, a key only another
 `strategy` reads counts as unknown), and `TamboSim.check_config(config)`,
 which the templates call after loading a file, also rejects unknown
 top-level tables and `[geometry]` keys. The accepted keys are
-`INJECTION_CONFIG_KEYS`, `PROPOSAL_CONFIG_KEYS`, `CORSIKA_CONFIG_KEYS` and
-`GEOMETRY_CONFIG_KEYS` in the source.
+`INJECTION_CONFIG_KEYS`, `PROPOSAL_CONFIG_KEYS`, `CORSIKA_CONFIG_KEYS`,
+`CORSIKA_HITS_CONFIG_KEYS` and `GEOMETRY_CONFIG_KEYS` in the source.
 
 | File | Purpose |
 |---|---|

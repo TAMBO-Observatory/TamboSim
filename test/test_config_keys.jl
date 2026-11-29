@@ -50,6 +50,9 @@ function run_config_key_tests()
     @testset "[proposal]" begin
         test_proposal_keys()
     end
+    @testset "[corsika_hits]" begin
+        test_corsika_hits_keys()
+    end
 end
 
 function test_tracked_configs_pass()
@@ -83,7 +86,7 @@ function test_check_config_rejects()
     # Each stage table is checked as its stage would check it; `altitude` is
     # only read by CosmicRayInjection.
     for (section, key) in (("injection", "altitude"), ("proposal", "do_interpolate"),
-                           ("corsika", "gammacut"))
+                           ("corsika", "gammacut"), ("corsika_hits", "dethin_smin"))
         bad = deepcopy(cfg)
         bad[section][key] = 1
         @test _rejects(() -> TamboSim.check_config(bad), "[$section]", repr(key))
@@ -141,6 +144,18 @@ function test_proposal_keys()
     frames = load_frames(_GEOMETRY_PATH)
     @test _rejects(() -> proposal_propagation!(frames, Dict{String,Any}("do_interpolate" => true)),
                    "\"do_interpolate\"")
+end
+
+function test_corsika_hits_keys()
+    check = TamboSim.check_corsika_hits_config
+    @test isnothing(check(Dict("dethin" => true, "seed" => 1, "dethin_epsilon" => 0.15,
+                               "dethin_s_min" => 4.0, "dethin_s_max" => 30.0)))
+    @test _rejects(() -> check(Dict("dethin_smin" => 4.0)), "[corsika_hits]", "\"dethin_smin\"")
+    # read_corsika_hits! rejects before it looks for (or stamps) an M frame:
+    # these frames have none, so any later failure would read differently.
+    frames = load_frames(_GEOMETRY_PATH)
+    @test _rejects(() -> read_corsika_hits!(frames, Dict{String,Any}("dethin_smin" => 4.0)),
+                   "\"dethin_smin\"")
 end
 
 if abspath(PROGRAM_FILE) == @__FILE__

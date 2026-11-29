@@ -118,8 +118,8 @@ end
 # TamboSim rejects any config key it does not recognize, so a misspelt or
 # retired key stops the run instead of being ignored (and then stamped on the
 # M frame as though it had been used). Each stage checks the table it is given
-# (check_injection_config, check_proposal_config, check_corsika_config), and
-# check_config checks a whole config file.
+# (check_injection_config, check_proposal_config, check_corsika_config,
+# check_corsika_hits_config), and check_config checks a whole config file.
 # ---------------------------------------------------------------------------
 
 """
@@ -141,7 +141,7 @@ end
 The top-level tables of a TamboSim config file, as the scripts in
 `examples/templates/` read it. See [`check_config`](@ref).
 """
-const CONFIG_SECTIONS = ("geometry", "injection", "proposal", "corsika")
+const CONFIG_SECTIONS = ("geometry", "injection", "proposal", "corsika", "corsika_hits")
 
 """
     GEOMETRY_CONFIG_KEYS
@@ -160,9 +160,10 @@ Throw an error if a whole TamboSim config holds a key that nothing reads:
   caller whose files carry settings of its own, such as the `corsika_binary`
   suite's `max_showers`);
 - a `[geometry]` key other than [`GEOMETRY_CONFIG_KEYS`](@ref);
-- a key in `[injection]`, `[proposal]` or `[corsika]` that its stage would
-  reject ([`check_injection_config`](@ref) against the keys of the table's
-  `strategy`, [`check_proposal_config`](@ref), [`check_corsika_config`](@ref)).
+- a key in `[injection]`, `[proposal]`, `[corsika]` or `[corsika_hits]` that
+  its stage would reject ([`check_injection_config`](@ref) against the keys of
+  the table's `strategy`, [`check_proposal_config`](@ref),
+  [`check_corsika_config`](@ref), [`check_corsika_hits_config`](@ref)).
 
 The stages check their own tables whenever they run, so this matters for code
 that loads a whole file: call it right after `TOML.parsefile`, so a bad key
@@ -186,5 +187,6 @@ function check_config(config::AbstractDict; extra_keys=())
     end
     haskey(config, "proposal") && check_proposal_config(config["proposal"])
     haskey(config, "corsika") && check_corsika_config(config["corsika"])
+    haskey(config, "corsika_hits") && check_corsika_hits_config(config["corsika_hits"])
     return nothing
 end

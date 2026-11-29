@@ -673,11 +673,17 @@ function inject_neutrinos!(
     d_frame = m_frame.d_frame
 
     # Injection requires TauRunner and PROPOSAL to be initialized (checked once here
-    # rather than per event). tr_init runs at package load; init_proposal must be
-    # called by the caller before injection.
+    # rather than per event). tr_init runs at package load. Neutrino injection has
+    # always needed PROPOSAL (main ran it inside TauRunner); a caller that hasn't
+    # called init_proposal gets the defaults here, as main's injection did, and a
+    # later init_proposal(config["proposal"]) still replaces them.
     _tr_initialized[] || error("inject_neutrinos!: TauRunner not initialized")
+    if !is_proposal_available()
+        @info "inject_neutrinos!: PROPOSAL not initialized; calling init_proposal with defaults"
+        init_proposal(Dict{String,Any}())
+    end
     is_proposal_available() ||
-        error("inject_neutrinos!: PROPOSAL not initialized; call init_proposal(config[\"proposal\"]) first")
+        error("inject_neutrinos!: PROPOSAL library not available; neutrino injection needs it")
 
     prem            = g_frame["prem"]
     bvh             = g_frame["bvh"]

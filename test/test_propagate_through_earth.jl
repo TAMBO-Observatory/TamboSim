@@ -109,7 +109,7 @@ function _box_length(p, prof)
     abspdg = abs(Int(p.pdg))
     if TamboSim._is_neutrino(p.pdg)
         tr_p = TR.Particle(TR.ParticleType(Int(p.pdg)), ustrip(u"eV", p.energy), 0.0, TamboSim._tr_xs[])
-        return _e_of_Xcd(prof, endcap_column_depth(tr_p))
+        return _e_of_Xcd(prof, _neutrino_endcap(p, tr_p, prof))   # τ box for ν_τ, μ box for ν_μ
     end
     return abspdg == 15 ? endcap_decay_length(p) :
                           uconvert(u"m", endcap_column_depth(p) / ROCK_DENSITY)
@@ -537,8 +537,10 @@ function run_propagate_through_earth_tests()
         @test :nc in kinds
         @test :cc in kinds
         @test :regenerated in kinds      # τ decays short of its box → ν_τ
-        @test :lepton_in_box in kinds    # τ born inside its box is a final state
-        @test any(f -> !isempty(f) && f[1].pdg == ParticleType(15), finals)
+        # The ν_τ stops at the largest τ box it can make (#111), so no τ is born
+        # inside its own box, and a τ final needs a τ born upstream to survive to
+        # its box edge, which is rare.
+        @test :lepton_in_box ∉ kinds
         @test any(f -> !isempty(f) && f[1].pdg == ParticleType(16), finals)
         @test isempty(propagation_anomalies())
     end
@@ -600,8 +602,9 @@ function run_propagate_through_earth_tests()
     @testset "propagate_through_the_earth!: ν_μ and ν_e" begin
         reset_propagation_anomalies!()
 
-        # ν_μ on a chord about two muon boxes long: a CC muon is born inside its
-        # box, or outside it and either carried to the edge or ranged out.
+        # ν_μ on a chord about two muon boxes long. The ν_μ stops at the largest μ
+        # box it can make (#116), so a CC muon is born outside its box and is
+        # either carried to the edge or ranged out.
         numu = Particle(ParticleType(14), 1e10u"GeV", last(ixs_short).point, d_short)
         kinds, violations, finals = _run_chains(numu, ixs_short, prem, bvh, 1:100)
         @test isempty(violations)
@@ -611,7 +614,7 @@ function run_propagate_through_earth_tests()
         @test :nc in kinds
         @test :cc in kinds
         @test :lepton_to_edge in kinds   # a μ final at the μ box edge
-        @test :lepton_in_box in kinds
+        @test :lepton_in_box ∉ kinds
         @test :lepton_killed in kinds    # μ ranged out: the chain ends empty
         @test any(f -> !isempty(f) && f[1].pdg == ParticleType(13), finals)
         @test any(isempty, finals)

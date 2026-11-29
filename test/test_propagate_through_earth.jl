@@ -17,7 +17,7 @@ Two things here are regression tests rather than plain unit tests:
 
 import TamboSim: _ColumnDepthProfile, _e_of_Xcd, _Xcd_of_e, _neutrino_endcap, particle_vacuum_range, particle_rock_range,
               _run_proposal_segments, _prem_segment_densities, _SEGMENT_CAP_TOL,
-              deep_propagator, generate_config,
+              deep_propagator, generate_config, force_interaction_vertex,
               _build_column_depth_profile, compute_density_prem, AIR_DENSITY,
               propagation_anomalies, reset_propagation_anomalies!,
               precompute_detector_properties, inject_neutrino_event, CrossSection,
@@ -588,6 +588,36 @@ function run_propagate_through_earth_tests()
         nu = Particle(ParticleType(16), NaN * u"GeV", last(ixs_mid).point, d_mid)
         @test_throws ErrorException _neutrino_macrostep(nu, prof, first(ixs_mid).point, reverse(d_mid),
                                                          TamboSim._tr_xs[], Random.MersenneTwister(1))
+    end
+
+    @testset "Forcing covers the rest of the track from the ν's stop" begin
+        END = first(ixs_mid).point
+        revd = reverse(d_mid)
+        E = 3e8u"GeV"
+        nu0 = Particle(ParticleType(16), E, last(ixs_mid).point, d_mid)
+        tr_p = TR.Particle(TR.ParticleType(16), ustrip(u"eV", E), 0.0, TamboSim._tr_xs[])
+        prof = _build_column_depth_profile(ixs_mid, TamboSim._tr_earth[], prem, revd)
+        stop_e = _e_of_Xcd(prof, _neutrino_endcap(nu0, tr_p, prof))   # where the ν_τ stops: τ box at E_ν
+        nu = Particle(ParticleType(16), E, stop_e * revd + END, d_mid)
+        eout = 0.5 * E
+        box_out = particle_vacuum_range(ParticleType(15), eout)        # the τ box at E_out, forced before
+        @test box_out < stop_e
+
+        Random.seed!(11)
+        forced = [force_interaction_vertex(nu, xs, ixs_mid, cs, d_mid; eout, sigma_tot = 1e-40u"cm^2")
+                  for _ in 1:2000]
+        ds = [_dist_from_end(END, f[1].position) for f in forced]
+        @test all(0.0u"m" .<= ds .<= stop_e + 1e-6u"m")
+        # Forcing over the τ box at E_out never put a vertex past box_out; the stretch from
+        # there to the stop (about half of it here) is now covered as well.
+        @test count(>(box_out), ds) / length(ds) > 0.3
+        # The forced column depth runs from END to the stop. It is summed with the nominal
+        # rock density, the profile with PREM, so they agree to a few percent.
+        @test all(f -> f[3] == forced[1][3], forced)
+        @test forced[1][3] ≈ _Xcd_of_e(prof, stop_e) rtol = 0.05
+
+        @test_throws ErrorException force_interaction_vertex(Particle(ParticleType(16), E, END, d_mid),
+                                                             xs, ixs_mid, cs, d_mid; eout)
     end
 
     @testset "Charged-lepton macrostep stops at its box edge" begin

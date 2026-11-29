@@ -171,8 +171,15 @@ end
 Computes the final particle state after forcing an interaction. The outgoing
 lepton energy is `eout` if given, else drawn from `xs`. With `sigma_tot` (the
 neutrino's CC + NC cross section) the vertex is placed as the neutrino is
-absorbed across the lepton box, more often near its far end; with the default
+absorbed across the forced region, more often near its far end; with the default
 `sigma_tot = 0`, uniformly in column depth.
+
+The forced region is the rest of the track, from where the neutrino stopped
+(`close_state.position`) to END (`first(intersections)`). The stop is decided in
+one place, `_neutrino_endcap`, so natural transport and the forcing tile the
+track whatever box it uses: no overlap, and no gap between the neutrino's stop
+and the start of the forced region (forcing over the lepton box at the outgoing
+energy left one, whose crossing the weight never counted).
 
 # Returns
 - `(final_state, eout, cd, density)` tuple with the interaction results.
@@ -191,15 +198,12 @@ function force_interaction_vertex(
     pdg_in = Int(close_state.pdg)
     pdg_out = pdg_in > 0 ? ParticleType(pdg_in - 1) : ParticleType(pdg_in + 1)
 
-    if abs(Int(pdg_out)) == 15
-        range = particle_vacuum_range(pdg_out, eout)
-        distance, cd, density = find_vertex_distance_by_distance(revd, range, intersections;
-                                                                  attenuation_depth = λ)
-    else
-        range = particle_rock_range(eout, pdg_out)
-        distance, cd, density = find_vertex_distance_by_cd(revd, range, intersections;
-                                                            attenuation_depth = λ)
-    end
+    # The forced region: from the neutrino's stop to END, for every flavour.
+    range = _dist_from_end(first(intersections).point, close_state.position)
+    range > 0.0u"m" ||
+        error("force_interaction_vertex: the neutrino stopped at END; nothing left to force over")
+    distance, cd, density = find_vertex_distance_by_distance(revd, range, intersections;
+                                                              attenuation_depth = λ)
 
     pout = Coordinate(first(intersections).point.point + revd.point * distance, cs)
     final_state = Particle(pdg_out, eout, pout, d)

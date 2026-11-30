@@ -296,9 +296,12 @@ function _inject_neutrino_event_impl(
             initial_energy, theta, phi, area,
             cd |> u"g/cm^2", density, sigma, dsigma,
         )
-    catch e
-        @warn "Runtime error during event injection, returning null result" exception=(e, catch_backtrace())
-        return _create_null_neutrino_result(pdg, INJECTION_ERROR_RUNTIME, d, cs, T)
+    catch
+        # Never drop an event silently: it would still count in nevent and pull every
+        # weight down. A failure here is a bug or an unhandled corner of TauRunner or
+        # PROPOSAL, so say which event it was and stop.
+        @error "Event injection failed" pdg initial_energy direction = d tr_seed
+        rethrow()
     end
 
     return initial_state, close_state, final_state, point

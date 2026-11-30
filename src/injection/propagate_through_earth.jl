@@ -190,11 +190,23 @@ _dist_from_end(end_point, pos) = norm((pos - end_point).point)
 
 _is_neutrino(pdg) = abs(Int(pdg)) in (12, 14, 16)
 
-"The regenerated tau neutrino (PDG ±16) among tau-decay products, or `nothing`."
-function _regenerated_tau_neutrino(secondaries)
-    nus = filter(s -> abs(Int(s.pdg)) == 16, secondaries)
-    isempty(nus) && return nothing
-    return argmax(s -> ustrip(u"GeV", s.energy), nus)
+"""
+    _regenerated_tau_neutrino(tau, rng) -> Particle
+
+The ν_τ (ν̄_τ for a τ⁺) that `tau`, at its decay point and with its energy there,
+hands on: same position, direction and time, energy z·E_τ with z drawn from
+TauRunner's τ-decay spectrum for a polarized τ (`TR.Particles.sample_tau_decay_fraction`),
+the one TauRunner regenerates with.
+
+A τ⁻ made in a ν_τ CC is left-handed (P = −1), a τ⁺ from ν̄_τ right-handed, which
+gives the same ν spectrum. PROPOSAL decays τ unpolarized: its ν_τ keeps ⟨z⟩ ≈ 0.31
+of the τ energy instead of ≈ 0.39, so taking the ν_τ from PROPOSAL's decay
+products made every regeneration about 20 % too soft. PROPOSAL still decides
+where the τ decays and how much energy it has left.
+"""
+function _regenerated_tau_neutrino(tau::Particle, rng)
+    z = TR.Particles.sample_tau_decay_fraction(rng)
+    return Particle(ParticleType(sign(Int(tau.pdg)) * 16), z * tau.energy, tau.position, tau.direction, tau.time)
 end
 
 # =============================================================================
@@ -251,18 +263,19 @@ function _neutrino_macrostep(p::Particle{T}, prof, end_point, revd, xs, rng) whe
 end
 
 """
-    _charged_macrostep(p, end_point, prem, bvh) -> (final, pushes)
+    _charged_macrostep(p, end_point, prem, bvh, rng = Random.default_rng()) -> (final, pushes)
 
 Advance a charged lepton toward the box via bounded PROPOSAL transport. The box
 edge is one endcap length back from END, measured geometrically — a tau's endcap
 is its decay length, a muon's is its rock range converted to a length at rock
 density. Exit if already in the box (the lepton is a final state); else propagate
 to the box edge (`:reached_cap` → the lepton is a final state) or, if it decays en
-route, a tau spawns its regenerated ν_τ while a muon is killed (the chain ends
-with no final state). `:no_medium` and `:exited` are culls; the latter is counted
-in [`propagation_anomalies`](@ref).
+route, a tau spawns its regenerated ν_τ (polarized decay, drawn with `rng`: see
+[`_regenerated_tau_neutrino`](@ref)) while a muon is killed (the chain ends with no
+final state). `:no_medium` and `:exited` are culls; the latter is counted in
+[`propagation_anomalies`](@ref).
 """
-function _charged_macrostep(p::Particle{T}, end_point, prem, bvh) where {T}
+function _charged_macrostep(p::Particle{T}, end_point, prem, bvh, rng = Random.default_rng()) where {T}
     abspdg = abs(Int(p.pdg))
     endcap = if abspdg == 15
         endcap_decay_length(p)                                # length (decay range)
@@ -276,19 +289,13 @@ function _charged_macrostep(p::Particle{T}, end_point, prem, bvh) where {T}
     e_p <= endcap && return (final = p, pushes = Particle{T}[])   # already in box
 
     max_dist = e_p - endcap                      # geometric distance to box edge
-    _, _, secondaries, final_state, stop_reason =
+    _, _, _, final_state, stop_reason =
         _run_proposal_segments(p, prem, bvh; max_distance = max_dist, deep = true)
 
     if stop_reason == :decayed
         if abspdg == 15
-            nu = _regenerated_tau_neutrino(secondaries)
-            if nu === nothing
-                # PROPOSAL reported a tau decay with no ν_τ among the products.
-                # Nothing survives to continue the chain, so cull and count.
-                _note_anomaly!(:tau_decay_without_nu)
-                return (final = nothing, pushes = Particle{T}[])
-            end
-            return (final = nothing, pushes = Particle{T}[nu])
+            # `final_state` is the τ at its decay point, with its energy there.
+            return (final = nothing, pushes = Particle{T}[_regenerated_tau_neutrino(final_state, rng)])
         else
             # A muon that decays before its box is killed; we do not keep its ν_μ.
             return (final = nothing, pushes = Particle{T}[])
@@ -372,7 +379,7 @@ function propagate_through_the_earth!(
         p = pop!(stack)
         result = _is_neutrino(p.pdg) ?
             _neutrino_macrostep(p, prof, end_point, revd, xs, rng) :
-            _charged_macrostep(p, end_point, prem, bvh)
+            _charged_macrostep(p, end_point, prem, bvh, rng)
 
         result.final !== nothing && push!(finals, result.final)
         append!(stack, result.pushes)

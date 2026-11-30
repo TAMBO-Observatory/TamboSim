@@ -169,6 +169,7 @@ end
 
 "Geometric distance from END corresponding to column depth `Xrem` (from END)."
 function _e_of_Xcd(prof::_ColumnDepthProfile, Xrem)
+    isfinite(ustrip(Xrem)) || error("_e_of_Xcd: column depth $Xrem is not finite")
     Xrem <= 0.0u"g/cm^2" && return 0.0u"m"
     Xrem >= prof.Xcd_total && return prof.L_track
     k = searchsortedfirst(prof.Xcd, Xrem)          # first k with Xcd[k] >= Xrem
@@ -177,6 +178,7 @@ end
 
 "Column depth from END corresponding to geometric distance `e` (from END)."
 function _Xcd_of_e(prof::_ColumnDepthProfile, e)
+    isfinite(ustrip(e)) || error("_Xcd_of_e: distance $e is not finite")
     e <= 0.0u"m" && return 0.0u"g/cm^2"
     e >= prof.L_track && return prof.Xcd_total
     k = searchsortedfirst(prof.e_bkpt, e)
@@ -210,6 +212,8 @@ degraded neutrino). `final` is the close-state neutrino if it reached the box (o
 a null `Particle` if absorbed), else `nothing`; `pushes` are follow-on particles.
 """
 function _neutrino_macrostep(p::Particle{T}, prof, end_point, revd, xs, rng) where {T}
+    isfinite(ustrip(u"GeV", p.energy)) ||
+        error("_neutrino_macrostep: neutrino (pdg $(Int(p.pdg))) has energy $(p.energy)")
     tr_p = TR.Particle(TR.ParticleType(Int(p.pdg)), ustrip(u"eV", p.energy), 0.0, xs)
     e_p = _dist_from_end(end_point, p.position)
     Xrem = _Xcd_of_e(prof, e_p)
@@ -294,6 +298,12 @@ function _charged_macrostep(p::Particle{T}, end_point, prem, bvh) where {T}
         return (final = final_state, pushes = Particle{T}[])
     elseif stop_reason == :no_medium
         # The lepton's forward ray crossed no medium (already in air/space): culled.
+        return (final = nothing, pushes = Particle{T}[])
+    elseif stop_reason == :at_rest
+        # Made at or near rest (a CC with y ≈ 1; see `_near_rest`): it decays (τ) or
+        # stops (μ) where it is, and its products (≲ 1 GeV) can't make anything the
+        # detector sees, so the chain ends here. Counted, like the culls.
+        _note_anomaly!(:lepton_at_rest)
         return (final = nothing, pushes = Particle{T}[])
     else
         # :exited — the box edge precedes the ray exit by construction, and

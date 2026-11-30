@@ -26,7 +26,7 @@ import TamboSim: _ColumnDepthProfile, _e_of_Xcd, _Xcd_of_e, _neutrino_endcap, pa
               propagate_through_the_earth!, _neutrino_macrostep, _charged_macrostep,
               endcap_column_depth, endcap_decay_length, compute_density,
               sample_detector_point, validate_earth_trajectory,
-              ROCK_DENSITY, AIR_DENSITY
+              ROCK_DENSITY, AIR_DENSITY, proposal_propagate
 
 const PP = TamboSim.PP
 const TR = TamboSim.TR
@@ -543,6 +543,51 @@ function run_propagate_through_earth_tests()
         @test :lepton_in_box ∉ kinds
         @test any(f -> !isempty(f) && f[1].pdg == ParticleType(16), finals)
         @test isempty(propagation_anomalies())
+    end
+
+    @testset "Leptons at or near rest are not handed to PROPOSAL" begin
+        # TauRunner's CC energy floor is 1 GeV, not the lepton mass, so a CC with y ≈ 1
+        # can make a τ just below or just above its rest energy, where PROPOSAL throws
+        # ("Root must be bracketed") or returns NaN energies. These stop without PROPOSAL.
+        END = first(ixs_mid).point
+        revd = reverse(d_mid)
+        pos = 1.0u"km" * revd + END                       # in the rock, 1 km before END
+        for (pdg, E) in ((15, 1.0u"GeV"), (15, 1.7768u"GeV"), (15, 1.78u"GeV"),
+                         (13, 0.1u"GeV"), (13, 0.107u"GeV"))
+            p = Particle(ParticleType(pdg), E, pos, d_mid)
+            for deep in (false, true)
+                losses, _, secs, fs, why = _run_proposal_segments(p, prem, bvh; deep)
+                @test why == :at_rest
+                @test isempty(losses) && isempty(secs)
+                @test fs === p
+            end
+            @test isempty(proposal_propagate(p, prem, bvh, 1)[3])
+        end
+
+        # In the loop, a near-rest τ ends its chain, and is counted.
+        reset_propagation_anomalies!()
+        r = _charged_macrostep(Particle(ParticleType(15), 1.78u"GeV", 10.0u"km" * revd + END, d_mid),
+                               END, prem, bvh)
+        @test r.final === nothing && isempty(r.pushes)
+        @test get(propagation_anomalies(), :lepton_at_rest, 0) == 1
+
+        # Just above the guard a τ goes to PROPOSAL and decays with finite products.
+        for s in 1:20
+            PP.set_random_seed(Int32(s))
+            _, _, secs, _, why = _run_proposal_segments(Particle(ParticleType(15), 2.5u"GeV", pos, d_mid),
+                                                        prem, bvh; deep = true)
+            @test why == :decayed
+            @test all(q -> isfinite(ustrip(u"GeV", q.energy)), secs)
+        end
+    end
+
+    @testset "Non-finite values fail loudly" begin
+        prof = _build_column_depth_profile(ixs_mid, TamboSim._tr_earth[], prem, reverse(d_mid))
+        @test_throws ErrorException _e_of_Xcd(prof, NaN * u"g/cm^2")
+        @test_throws ErrorException _Xcd_of_e(prof, NaN * u"m")
+        nu = Particle(ParticleType(16), NaN * u"GeV", last(ixs_mid).point, d_mid)
+        @test_throws ErrorException _neutrino_macrostep(nu, prof, first(ixs_mid).point, reverse(d_mid),
+                                                         TamboSim._tr_xs[], Random.MersenneTwister(1))
     end
 
     @testset "Charged-lepton macrostep stops at its box edge" begin

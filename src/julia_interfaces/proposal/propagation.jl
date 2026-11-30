@@ -36,6 +36,19 @@ function proposal_propagate(
     return losses, continuous_e, secondaries, final_state
 end
 
+"""
+    _near_rest(particle) -> Bool
+
+Whether a charged lepton is too close to rest for PROPOSAL: its energy is below
+`_NEAR_REST_FACTOR` × its rest energy. Just below the rest energy PROPOSAL throws
+("Root must be bracketed in Bisection method!"); just above it, a decay comes back with
+NaN energies (seen up to ~1.3 % above for τ and ~4 % for μ). TauRunner sets a CC lepton's
+energy with a 1 GeV floor, not the lepton mass, so a CC with y ≈ 1 can make such a τ.
+"""
+_near_rest(p::Particle) =
+    p.energy < _NEAR_REST_FACTOR * uconvert(u"GeV", first(particle_parameters[p.pdg]) * speedoflight^2)
+const _NEAR_REST_FACTOR = 1.1
+
 # A segment list and a caller-supplied `max_distance` are usually two independent
 # traces of the same geometry, so the segments can fall a hair short of the cap.
 # Anything under this counts as having reached it rather than as exhaustion.
@@ -85,6 +98,11 @@ propagated distance reaches it — the trajectory's detector-side box edge.
                     decaying or hitting the cap.
 - `:no_medium`    — the trajectory crossed no medium at all (empty segment list);
                     `final_state` is a null `Particle`.
+- `:at_rest`      — the lepton started at or near rest (`_near_rest`), so it was not
+                    propagated: `final_state` is the particle as given, nothing else.
+
+A τ whose energy or decay products come back from PROPOSAL non-finite is an error,
+never passed on.
 """
 function _run_proposal_segments(
     particle::Particle{T},
@@ -93,6 +111,10 @@ function _run_proposal_segments(
     max_distance::Union{Nothing,Quantity}=nothing,
     deep::Bool=false,
 ) where {T<:Real}
+    # A lepton at or near rest decays (τ) or stops (μ) where it is, and PROPOSAL can't
+    # take one: see `_near_rest`. Nothing it makes can reach the detector, so stop it here.
+    _near_rest(particle) && return Particle{T}[], 0.0u"GeV", Particle{T}[], particle, :at_rest
+
     cs = particle.position.coordinate_system
     ray = Ray(particle)
     ixs = intersect_all(prem, bvh, ray)
@@ -168,6 +190,12 @@ function _run_proposal_segments(
         # Get final state
         pp_final_state = PP.get_final_state(propped_result)
         current_e = PP.get_energy(pp_final_state) * u"MeV"
+        # A τ's energy carries on into the regeneration chain or to CORSIKA: never let
+        # a NaN through. (A μ that ranges out sometimes decays at rest with NaN products,
+        # but nothing downstream uses a μ's decay.)
+        abs(lepton_id) == 15 && !isfinite(ustrip(current_e)) &&
+            error("_run_proposal_segments: PROPOSAL returned τ energy $current_e " *
+                  "(started at $(particle.energy), segment $idx)")
 
         # Process stochastic losses
         n_stochastic = PP.get_stochastic_losses_count(propped_result)
@@ -214,6 +242,9 @@ function _run_proposal_segments(
                 dx_arr, dy_arr, dz_arr
             )
 
+            abs(lepton_id) == 15 && !all(isfinite, @view energies_arr[1:n_products]) &&
+                error("_run_proposal_segments: PROPOSAL returned τ decay products with " *
+                      "energies $(energies_arr[1:n_products]) MeV (τ started at $(particle.energy))")
             for j in 1:n_products
                 dp_dir = Direction([dx_arr[j], dy_arr[j], dz_arr[j]], cs)
                 dp = Particle(
@@ -275,7 +306,8 @@ contain `inkey` and writing four new keys per event:
   first).
 - `config::Dict`: parsed `[proposal]` TOML table. Consults
   `"seed"` (RNG seed) and any cross-section / parametrization
-  settings that `init_proposal` knows about.
+  settings that `init_proposal` knows about. Any other key is an error
+  ([`check_proposal_config`](@ref)).
 
 # Keyword arguments
 - `prefix::String`: namespace for the config snapshot and per-Q-frame
@@ -301,6 +333,8 @@ function proposal_propagation!(
     prefix::String="proposal",
     inkey::String="injection_final_state"
 )
+    # Before the config is stamped on the M frame (init_proposal checks again).
+    check_proposal_config(config)
     m_frame = _get_last_frame(frames, 'M')
     g_frame = m_frame.g_frame
 

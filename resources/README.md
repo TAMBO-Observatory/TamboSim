@@ -72,13 +72,20 @@ The CORSIKA executable `tambo_shower` requires PLY meshes for the terrain and ob
 
 The currently-shipped site is **Colca Valley**:
 - `colca_valley.h5` — HDF5 source. Multiple resolutions are stored as
-  named groups; the suffix is the radial-sample count, not the triangle
-  count (e.g. `colca_valley_30000` is the 30 000-sample build, which
-  meshes to 179 996 triangles).
+  named groups. Both are closed whole-Earth triangulations from Kiara
+  Carloni's base triangulations: the suffix N is the number of mesh
+  points in each of three zones around the site (roughly < 10 km,
+  10–50 km and the rest of the globe), so a group has 3N vertices and
+  6N − 4 triangles. `colca_valley_30000` (90 000 vertices, 179 996
+  triangles, 2161 detector faces) is the production mesh;
+  `colca_valley_3000` (9 000 vertices, 17 996 triangles, 177 detector
+  faces, ≈ 340 m triangles near the site) is the coarse one. Both
+  detector regions cover the same ≈ 12.8 km².
 - `colca_valley_3000.jld2` — pre-built test GCD bundle from the
   `colca_valley_3000` group. Every shipped config's `[geometry]
   geometry_path` points at it, so templates 3–6 use it unless given
-  `--geometry`.
+  `--geometry`. Its surface is closed, so `corsika_run!` can hand it to
+  CORSIKA as the terrain mesh, cropped (`max_radius_km`) or not.
 
 To generate a new site, see [`examples/templates/1_create_geometry.jl`](../examples/templates/1_create_geometry.jl).
 

@@ -212,6 +212,7 @@ function test_initial_state_at_earth_entry()
                            haskey(f, "injection_taurunner_output_state"), q_frames)
     @test length(survived) > 0
 
+    n_moved = 0
     for q in survived
         istate  = q["injection_initial_state"]
         trstate = q["injection_taurunner_output_state"]
@@ -219,12 +220,23 @@ function test_initial_state_at_earth_entry()
         # initial_state must not be NaN
         @test !any(isnan, ustrip.(istate.position.point))
 
-        # The two positions must be distinct — initial is at Earth entry,
-        # taurunner_output is wherever TauRunner's stopping condition fired
-        # (somewhere along the path through the Earth, not necessarily near
-        # the detector).
+        # initial is at Earth entry; taurunner_output is the neutrino at its stop
+        # (`_neutrino_stop`), somewhere along the path through the Earth.
         disp = trstate.position.point .- istate.position.point
         dist = sqrt(sum(ustrip.(u"m", disp).^2))
+
+        # A neutrino can stop where it entered: it stops once the rest of its
+        # track is within its stop distance (for ν_τ, the τ box at its energy,
+        # capped at λ_ν/100). On a downgoing track whose only rock is the valley
+        # wall opposite the detector, that can be the whole column, so the
+        # neutrino is handed on unchanged at Earth entry and the forced
+        # interaction places the vertex.
+        if dist == 0
+            @test trstate.pdg == istate.pdg
+            @test trstate.energy == istate.energy
+            continue
+        end
+        n_moved += 1
         @test dist > 1.0   # at least 1 metre apart
 
         # The displacement from initial → taurunner_output must be parallel to
@@ -234,6 +246,8 @@ function test_initial_state_at_earth_entry()
         cross_mag = sqrt(sum((d_hat × disp_hat).^2))
         @test cross_mag < 1e-4
     end
+    # Most events cross enough rock for the neutrino to move before it stops.
+    @test n_moved > 0
 end
 
 # =============================================================================

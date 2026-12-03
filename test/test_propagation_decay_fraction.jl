@@ -117,8 +117,6 @@ function run_propagation_decay_fraction_tests()
         @test frac_with_decay > 0.9
 
         # The majority of decays should happen inside the mountain.
-        # Threshold is relaxed vs full mesh since the decimated test geometry
-        # has gaps that allow more taus to exit.
         @test frac_decayed_in_mountain > 0.7
 
         # Only a small fraction should emerge in air

@@ -1,7 +1,16 @@
+include("testsetup.jl")
 # TamboSim rejects any config key it does not recognize: each stage checks the
 # table it is given, and check_config checks a whole file. These tests cover
 # the per-table key sets, that each stage rejects a bad key before it does any
 # work, and that every config tracked in the repo passes.
+
+using TOML
+
+# Own names, not test_run_corsika.jl's _TAMBOSIM_PATH / _GEOMETRY_PATH: this suite
+# must also run alone (runtests.jl "Config Keys").
+const _KEY_TEST_TAMBOSIM_PATH = get_tambosim_path()
+const _KEY_TEST_GEOMETRY_PATH = joinpath(_KEY_TEST_TAMBOSIM_PATH, "resources", "geometry",
+                                         "colca_valley_3000.jld2")
 
 # Every tracked config. Not a readdir of resources/configuration_examples/:
 # local checkouts keep untracked scratch configs there, many with retired keys.
@@ -12,7 +21,7 @@ const _SHIPPED_CONFIGS = ("tau_neutrino_cc.toml", "muon_neutrino_cc.toml",
 const _HARNESS_KEYS = ("name", "description", "max_showers", "determinism_check", "baseline")
 
 _shipped_config(f) =
-    TOML.parsefile(joinpath(_TAMBOSIM_PATH, "resources", "configuration_examples", f))
+    TOML.parsefile(joinpath(_KEY_TEST_TAMBOSIM_PATH, "resources", "configuration_examples", f))
 
 # A valid CosmicRayInjection table (test_run_corsika.jl's helper is not loaded
 # when this suite runs alone).
@@ -56,7 +65,7 @@ function test_tracked_configs_pass()
     for f in _SHIPPED_CONFIGS
         @test isnothing(TamboSim.check_config(_shipped_config(f)))
     end
-    suite = joinpath(_TAMBOSIM_PATH, "test", "corsika_binary", "configs")
+    suite = joinpath(_KEY_TEST_TAMBOSIM_PATH, "test", "corsika_binary", "configs")
     for f in filter(endswith(".toml"), readdir(suite))
         cfg = TOML.parsefile(joinpath(suite, f))
         @test isnothing(TamboSim.check_config(cfg; extra_keys=_HARNESS_KEYS))
@@ -107,7 +116,7 @@ function test_injection_keys()
                    "unknown strategy")
 
     # inject! and the backends reject before adding a frame.
-    frames = load_frames(_GEOMETRY_PATH)
+    frames = load_frames(_KEY_TEST_GEOMETRY_PATH)
     n_frames = length(frames)
     cr = merge(_key_test_cr_config(), Dict{String,Any}("pinecone" => 1))
     @test _rejects(() -> inject!(frames, cr), "\"pinecone\"")
@@ -138,7 +147,7 @@ function test_proposal_keys()
 
     # proposal_propagation! rejects before it looks for (or stamps) an M frame:
     # these frames have none, so any later failure would read differently.
-    frames = load_frames(_GEOMETRY_PATH)
+    frames = load_frames(_KEY_TEST_GEOMETRY_PATH)
     @test _rejects(() -> proposal_propagation!(frames, Dict{String,Any}("do_interpolate" => true)),
                    "\"do_interpolate\"")
 end

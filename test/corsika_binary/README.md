@@ -42,8 +42,10 @@ any assertion fails.
 - **PROPOSAL interpolation tables.** Two separate sets: the Julia side (tau
   propagation during neutrino injection, `TAMBO_PROPOSAL_TABLES`) and the
   binary side (`$CORSIKA_DATA/PROPOSAL`). `1_plan.jl` fails fast with a clear
-  message if either is missing, rather than letting a run silently spend hours
-  rebuilding them.
+  message if the Julia-side set is missing, or if `CORSIKA_DATA` is set but its
+  `PROPOSAL/` is empty, rather than letting a run silently spend hours
+  rebuilding them. With `CORSIKA_DATA` unset it only warns: the binary then
+  uses its build-baked path.
 - **`julia` and `jq`** on `PATH`.
 
 Paths are set in the **SITE CONFIGURATION** block at the top of `submit.slurm`
@@ -94,9 +96,9 @@ all checks run against all showers:
   crossing the observation mesh are photons.
 - **Log warnings.** The shower log carries no WARN/ERROR/CRITICAL line beyond
   a curated benign allowlist — catching the non-fatal warnings tambo_shower
-  and CORSIKA can emit (a near-tangent rock exit, an obs/terrain mesh
-  mismatch, a tracker/medium node disagreement) that would otherwise leave a
-  complete-looking but wrong output.
+  and CORSIKA can emit (an obs/terrain mesh mismatch, a missing terrain mesh,
+  a logical-node desync corrected by CORSIKA's `Cascade`) that would otherwise
+  leave a complete-looking but wrong output.
 - **Determinism** (per config). A shower rerun with the same seed and binary
   produces identical output.
 - **Statistical consistency** (per config, opt-in). Median summary statistics

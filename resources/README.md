@@ -24,6 +24,14 @@ Hand-edited TOML files that drive the four pipeline stages
 input bundle). Every other example or template that takes a `--config`
 argument defaults to one of these.
 
+A key TamboSim does not read is an error, not ignored: each stage rejects
+unknown keys in its own table (in `[injection]`, a key only another
+`strategy` reads counts as unknown), and `TamboSim.check_config(config)`,
+which the templates call after loading a file, also rejects unknown
+top-level tables and `[geometry]` keys. The accepted keys are
+`INJECTION_CONFIG_KEYS`, `PROPOSAL_CONFIG_KEYS`, `CORSIKA_CONFIG_KEYS` and
+`GEOMETRY_CONFIG_KEYS` in the source.
+
 | File | Purpose |
 |---|---|
 | `tau_neutrino_cc.toml` | The standard nu_tau CC configuration for the Colca Valley site, used for the TAMBO sensitivity paper. |
@@ -31,11 +39,13 @@ argument defaults to one of these.
 | `cosmic_ray_proton.toml` | Cosmic-ray proton injection variant; sets `strategy = "CosmicRayInjection"` so `inject!` dispatches to the proton backend. Pass to `templates/3_inject.jl` via `--config`. |
 | `atmospheric_muon.toml` | Atmospheric-muon variant; injects muons (`pdg = 13`) through `strategy = "CosmicRayInjection"` at a 6.5 km injection altitude, for weighting against an altitude-dependent muon flux such as TamboAtmMuonFlux.jl. |
 
-The shipped CORSIKA energy cuts (`hadron_ecut` ≈ 0.05 GeV, `em_ecut` /
-`photon_ecut` ≈ 0.001 GeV) produce more complete shower particle lists
-at higher computational cost. For fast test runs, raising every CORSIKA
-`*_ecut` to ~1 GeV cuts shower-generation time substantially at the
-price of fewer low-energy particles.
+The two neutrino configs' CORSIKA energy cuts (`hadron_ecut` = `mu_ecut`
+= 0.05 GeV, `em_ecut` = 0.001 GeV; photons are cut at `em_ecut` too
+unless an optional `gamma_ecut` is set) produce more complete shower
+particle lists at higher computational cost. For fast test runs, raising
+every CORSIKA `*_ecut` to ~1 GeV, as the cosmic-ray and atmospheric-muon
+configs do, cuts shower-generation time substantially at the price of
+fewer low-energy particles.
 
 Path entries inside these configs use placeholders that
 `TamboSim.relativize!(config)` substitutes at load time:
@@ -51,7 +61,7 @@ root.
 
 ## `geometry/`
 
-Self-contained site geometries. The main format consumed by the pipeline is `.jld2`, i.e. a Geometry `G` frame. The `.h5` file is the full precision source for this file. 
+Self-contained site geometries. The main format consumed by the pipeline is `.jld2`, a G/C/D frame bundle (geometry, detector configuration, detector layout). The `.h5` file is the full precision source for this file. 
 
 The CORSIKA executable `tambo_shower` requires PLY meshes for the terrain and observation surface; these are generated on demand by the CORSIKA input stage from the JLD2 bundle.
 
@@ -66,8 +76,9 @@ The currently-shipped site is **Colca Valley**:
   count (e.g. `colca_valley_30000` is the 30 000-sample build, which
   meshes to 179 996 triangles).
 - `colca_valley_3000.jld2` — pre-built test GCD bundle from the
-  `colca_valley_3000` group, used as the default `--geometry` input for
-  every template script.
+  `colca_valley_3000` group. Every shipped config's `[geometry]
+  geometry_path` points at it, so templates 3–6 use it unless given
+  `--geometry`.
 
 To generate a new site, see [`examples/templates/1_create_geometry.jl`](../examples/templates/1_create_geometry.jl).
 
@@ -104,5 +115,6 @@ on a fresh checkout takes several minutes while these get written, and
 subsequent runs reuse them. Safe to delete if the directory grows
 unwieldy; PROPOSAL will rebuild what it needs.
 
-The path passed to PROPOSAL via the `[proposal] tablespath` config key
-must point here.
+The two neutrino configs point `[proposal] tablespath` here. Without the
+key, the tables go to `$TAMBO_DATA_PATH/proposal_tables` (or under
+`tempdir()` when `TAMBO_DATA_PATH` is unset).

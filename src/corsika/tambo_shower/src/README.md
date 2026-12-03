@@ -164,7 +164,9 @@ intersects each particle trajectory with the triangulated detector region, and
 orchestrator also generates the PLY mesh files from the JLD2 GCD bundle at run
 time, so no prebuilt PLYs are shipped.
 
-**Note:** the output directory must not already exist. Remove it before re-running:
+**Note:** the output directory must not already exist. Remove it before
+re-running, or pass `--force` to wipe it (`corsika_run!` does this when
+`[corsika] force_overwrite = true`):
 ```bash
 rm -rf output_dir
 ```
@@ -182,8 +184,10 @@ rm -rf output_dir
 | `--site-file` | Path to a site TOML: atmosphere layers + geomagnetic field (see `resources/sites/`) | required |
 | `--terrain-mesh` | Path to terrain PLY (ECEF m); omit to disable | (disabled) |
 | `-N` | Number of showers | 1 |
-| `-f` | Output directory name (must not exist) | required |
+| `-f` | Output directory name (must not exist unless `--force`) | required |
+| `--force` | Wipe the output directory if it already exists | off |
 | `--emcut` | Min kinetic energy of photons/electrons/positrons (GeV) | 10 |
+| `--gammacut` | Min kinetic energy of photons (GeV); overrides `--emcut` for photons only | same as `--emcut` |
 | `--hadcut` | Min kinetic energy of hadrons (GeV) | 1 |
 | `--mucut` | Min kinetic energy of muons (GeV) | 10 |
 | `--taucut` | Min kinetic energy of tau leptons (GeV) | 10 |

@@ -42,8 +42,10 @@ any assertion fails.
 - **PROPOSAL interpolation tables.** Two separate sets: the Julia side (tau
   propagation during neutrino injection, `TAMBO_PROPOSAL_TABLES`) and the
   binary side (`$CORSIKA_DATA/PROPOSAL`). `1_plan.jl` fails fast with a clear
-  message if either is missing, rather than letting a run silently spend hours
-  rebuilding them.
+  message if the Julia-side set is missing, or if `CORSIKA_DATA` is set but its
+  `PROPOSAL/` is empty, rather than letting a run silently spend hours
+  rebuilding them. With `CORSIKA_DATA` unset it only warns: the binary then
+  uses its build-baked path.
 - **`julia` and `jq`** on `PATH`.
 
 Paths are set in the **SITE CONFIGURATION** block at the top of `submit.slurm`

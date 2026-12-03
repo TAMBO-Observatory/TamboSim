@@ -19,7 +19,7 @@
 #   3. Per-event work: skip neutrinos, build per-shower output paths
 #   4. The trajectory → detector intersection that sets inject/intercept ECEF
 #   5. The cmd line tambo_shower receives, and where its output goes
-#   6. Reading the output back with read_corsika
+#   6. Reading the output back with read_corsika_mesh / read_corsika_hits!
 
 using Pkg; Pkg.activate(joinpath(@__DIR__, ".."))
 using LinearAlgebra
@@ -71,7 +71,8 @@ corsika_config = TOML.parsefile(config_path)["corsika"]
 # pieces that are each independently inspectable and testable:
 #
 #   plan_corsika_jobs(frames, config, base_outdir) -> Vector{NamedTuple}
-#       Strategy-dispatched (NeutrinoInjection vs CosmicRayInjection).
+#       Strategy-dispatched (NeutrinoInjection, MuonNeutrinoInjection or
+#       CosmicRayInjection).
 #       Enumerates one job per shower-eligible particle, dropping neutrinos
 #       and trajectories that miss the detector BVH. Deterministic in
 #       config["seed"].
@@ -101,7 +102,8 @@ corsika_config = TOML.parsefile(config_path)["corsika"]
 #   <base_outdir>/event_<id padded to 6 digits>/shower_<idx>/
 #
 # where `idx` is the 1-based position of the particle in
-# proposal_decay_products (or 1 for cosmic-ray primaries). corsika_run!
+# proposal_decay_products (or 1 for a MuonNeutrinoInjection muon or a
+# cosmic-ray primary). corsika_run!
 # stamps every planned path on q["corsika_directories"] before dispatch,
 # so the frame records the full *intent* of the run regardless of which
 # executor runs.
@@ -176,12 +178,16 @@ end
 # tambo_shower itself writes a structured output tree:
 #
 #   <outdir>/
-#     particles/
-#       config.yaml         per-shower parameters (mesh bounding box, etc.)
-#       summary.yaml        present once the shower finishes (used as a
+#     config.yaml           run configuration
+#     summary.yaml          present once the shower finishes (used as a
 #                           "did this complete?" sentinel by read_corsika_mesh)
+#     site.toml             copy of the --site-file input
+#     particles/
+#       config.yaml         per-writer parameters (mesh bounding box, etc.)
 #       particles.parquet   per-particle records crossing the obs mesh
-#     profile.parquet       longitudinal shower profile
+#     profile/
+#       profile.parquet     longitudinal shower profile
+#     energyloss/, interactions/, primary/
 #
 # The full schema lives in src/corsika/tambo_shower/src/README.md.
 

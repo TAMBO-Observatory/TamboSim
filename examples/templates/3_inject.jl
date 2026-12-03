@@ -4,15 +4,22 @@
 # to disk. The injection backend is chosen by the `strategy` field in the
 # `[injection]` TOML table:
 #
-#   strategy = "NeutrinoInjection"   → TauRunner Earth propagation +
-#                                      forced CC interaction at the
-#                                      detector. Default config:
-#                                      tau_neutrino_cc.toml.
+#   strategy = "NeutrinoInjection"     → TauRunner Earth propagation +
+#                                        forced CC interaction at the
+#                                        detector. Example config:
+#                                        tau_neutrino_cc.toml (the default
+#                                        `--config`).
 #
-#   strategy = "CosmicRayInjection"  → surface injection at a
-#                                      configurable altitude, no forced
-#                                      interaction. Default config:
-#                                      cosmic_ray_proton.toml.
+#   strategy = "MuonNeutrinoInjection" → the same for ν_μ; the CC muon goes
+#                                        straight to CORSIKA, with no
+#                                        PROPOSAL decay step. Example
+#                                        config: muon_neutrino_cc.toml.
+#
+#   strategy = "CosmicRayInjection"    → surface injection at a
+#                                        configurable altitude, no forced
+#                                        interaction. Example configs:
+#                                        cosmic_ray_proton.toml,
+#                                        atmospheric_muon.toml.
 #
 # Input:
 #   <geometry>.jld2     a GCD bundle from 1_create_geometry.jl (D frame may
@@ -30,8 +37,9 @@
 #                       injection failed (region not visible from the chosen
 #                       direction) are dropped — pass `--no-cut` to keep them.
 #
-# CLI flags `--nevent`, `--pdg`, `--seed` override the corresponding TOML
-# values (`seed` for the seed) so a single config can serve sweeps.
+# CLI flags `--pdg` and `--seed`, when given, override the corresponding
+# TOML values, so a single config can serve sweeps. `--nevent` always
+# replaces the TOML `nevent` (its default is 100000).
 
 tambo_path = get(ENV, "TAMBOSIM_PATH", dirname(dirname(@__DIR__)))
 
@@ -55,7 +63,7 @@ function parse_commandline()
             arg_type = String
             default = "$(tambo_path)/resources/configuration_examples/tau_neutrino_cc.toml"
         "--geometry", "-g"
-            help = "Path to geometry JLD2 file (produced by create_geometry.jl). Overrides config[\"geometry\"][\"geometry_path\"]."
+            help = "Path to geometry JLD2 file (produced by 1_create_geometry.jl). Overrides config[\"geometry\"][\"geometry_path\"]."
             arg_type = String
             default = nothing
         "--outfile", "-o"
@@ -102,7 +110,9 @@ end
 
 println("Injection settings:")
 println("  strategy          : $(injection_config["strategy"])")
-println("  primary PDG       : $(injection_config["pdg"])")
+println("  primary           : ", haskey(injection_config, "pdg") ?
+        "PDG $(injection_config["pdg"])" :
+        "A = $(injection_config["A"]), Z = $(injection_config["Z"])")
 println("  n events to throw : $(injection_config["nevent"])")
 println("  drop failed events: $cut_failed")
 

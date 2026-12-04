@@ -3,9 +3,9 @@
     CORSIKA_CONFIG_KEYS
 
 Every key the `[corsika]` table may hold. [`check_corsika_config`](@ref)
-rejects any other key, so a misspelt or retired key stops the run instead of
-being ignored, and then stamped on the M frame as though it had been used.
-A new key that [`corsika_run!`](@ref) or [`build_corsika_argv`](@ref) reads
+warns about any other key, so a misspelt or retired key is reported instead of
+being silently ignored, and then stamped on the M frame as though it had been
+used. A new key that [`corsika_run!`](@ref) or [`build_corsika_argv`](@ref) reads
 must be added here.
 """
 const CORSIKA_CONFIG_KEYS = (
@@ -24,10 +24,11 @@ const CORSIKA_CONFIG_KEYS = (
 """
     check_corsika_config(config::AbstractDict) -> nothing
 
-Throw an error naming every key of the `[corsika]` table `config` that is not
-in [`CORSIKA_CONFIG_KEYS`](@ref). [`corsika_run!`](@ref) calls it before doing
-anything else, and [`build_corsika_argv`](@ref) calls it too, for callers that
-build argv directly.
+Warn about every key of the `[corsika]` table `config` that is not in
+[`CORSIKA_CONFIG_KEYS`](@ref); those keys are ignored, and become an error in
+TamboSim 2.0. [`corsika_run!`](@ref) calls it before doing anything else, and
+[`build_corsika_argv`](@ref) calls it too, for callers that build argv
+directly (each set of unrecognized keys warns once per session, not per job).
 """
 check_corsika_config(config::AbstractDict) =
     _check_config_keys("[corsika]", config, CORSIKA_CONFIG_KEYS)
@@ -176,7 +177,7 @@ Build the argv vector for one invocation of `tambo_shower`.
   `false`; passes `--force` to the binary), `"time_command"` (default
   unset; when set to e.g. `["/usr/bin/time", "-v"]` it is prepended to
   argv so each `tambo_shower` call is wrapped by that timing command).
-  Any key not in [`CORSIKA_CONFIG_KEYS`](@ref) is an error.
+  Any key not in [`CORSIKA_CONFIG_KEYS`](@ref) is ignored with a warning.
 """
 function build_corsika_argv(job::NamedTuple, mesh_paths::NamedTuple, ecuts, config::Dict)
     check_corsika_config(config)
@@ -387,7 +388,8 @@ Q-frame `corsika_directories` always reflects the *full* job list from
 
 # Config keys
 `config` is checked against [`CORSIKA_CONFIG_KEYS`](@ref) before anything
-else happens: an unrecognized key is an error.
+else happens: an unrecognized key is ignored with a warning (an error from
+TamboSim 2.0).
 - `"corsika_path"`, `"site_file"`, `"em_ecut"`, `"mu_ecut"`, `"hadron_ecut"` — required
 - `"seed"` — optional; randomized + stored if missing
 - `"gamma_ecut"`, `"hadron_model"`, `"thinning"`, `"nevent"`,

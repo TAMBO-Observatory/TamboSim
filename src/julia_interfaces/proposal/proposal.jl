@@ -23,7 +23,7 @@ const _config_dir = Ref{String}("")
 
 Every key the `[proposal]` table may hold: `seed`, read by
 [`proposal_propagation!`](@ref), and the settings [`init_proposal`](@ref)
-reads. [`check_proposal_config`](@ref) rejects any other key.
+reads. [`check_proposal_config`](@ref) warns about any other key.
 """
 const PROPOSAL_CONFIG_KEYS = (
     "seed", "tablespath", "ecut", "vcut", "do_continuous",
@@ -34,9 +34,10 @@ const PROPOSAL_CONFIG_KEYS = (
 """
     check_proposal_config(config::AbstractDict) -> nothing
 
-Throw an error naming every key of the `[proposal]` table `config` that is not
-in [`PROPOSAL_CONFIG_KEYS`](@ref). [`proposal_propagation!`](@ref) and
-[`init_proposal`](@ref) call it before doing anything else.
+Warn about every key of the `[proposal]` table `config` that is not in
+[`PROPOSAL_CONFIG_KEYS`](@ref); those keys are ignored, and become an error in
+TamboSim 2.0. [`proposal_propagation!`](@ref) and [`init_proposal`](@ref) call
+it before doing anything else.
 """
 check_proposal_config(config::AbstractDict) =
     _check_config_keys("[proposal]", config, PROPOSAL_CONFIG_KEYS)
@@ -45,7 +46,7 @@ check_proposal_config(config::AbstractDict) =
     init_proposal(config)
 
 Initializes the PROPOSAL.jl library and pre-computes propagator objects.
-Any key not in [`PROPOSAL_CONFIG_KEYS`](@ref) is an error.
+Any key not in [`PROPOSAL_CONFIG_KEYS`](@ref) is ignored with a warning.
 
 # Arguments
 - `config`: A dictionary containing configuration parameters:

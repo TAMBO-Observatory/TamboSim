@@ -50,7 +50,7 @@ files share the same preamble.
 
 ## Runtime profile
 
-Last measured 2026-12-03 on v1.1.1 (macOS, Julia 1.12.6, PROPOSAL tables
+Last measured 2026-12-03 on the v1.2.0 release branch (macOS, Julia 1.12.6, PROPOSAL tables
 already built). Full suite = **5m39s** / 4239 tests.
 
 | Testset                    | Time   | Tests |

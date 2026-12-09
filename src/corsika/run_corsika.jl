@@ -4,8 +4,8 @@
 
 Every key the `[corsika]` table may hold. [`check_corsika_config`](@ref)
 warns about any other key, so a misspelt or retired key is reported instead of
-being silently ignored, and then stamped on the M frame as though it had been
-used. A new key that [`corsika_run!`](@ref) or [`build_corsika_argv`](@ref) reads
+being silently ignored. The key is still stamped on the M frame with the rest of
+the config, as a record of what was given. A new key that [`corsika_run!`](@ref) or [`build_corsika_argv`](@ref) reads
 must be added here.
 """
 const CORSIKA_CONFIG_KEYS = (

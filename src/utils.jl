@@ -116,12 +116,13 @@ end
 # Config key checks
 #
 # TamboSim warns about any config key it does not recognize, so a misspelt or
-# retired key is reported instead of being silently ignored (and then stamped
-# on the M frame as though it had been used). Each stage checks the table it is
-# given (check_injection_config, check_proposal_config, check_corsika_config),
-# and check_config checks a whole config file. The key is still ignored, so
-# configs written for earlier versions keep running; unrecognized keys become
-# an error in TamboSim 2.0.
+# retired key is reported instead of being silently ignored. Each stage checks
+# the table it is given (check_injection_config, check_proposal_config,
+# check_corsika_config), and check_config checks a whole config file. The key
+# is still ignored, so configs written for earlier versions keep running;
+# unrecognized keys become an error in TamboSim 2.0. The stages stamp their
+# config on the M frame as given, unrecognized keys included, so the frame
+# records what the user wrote; a key's presence there does not mean it was used.
 # ---------------------------------------------------------------------------
 
 """

@@ -323,9 +323,23 @@ function test_argv_gamma_ecut(frames)
     # The photon cut does not replace the e± cut.
     @test argv[findfirst(==("--emcut"), argv) + 1] == "0.001"
 
-    bad_cfg = copy(cfg)
-    bad_cfg["gamma_ecut"] = "0.02"
-    @test_throws ErrorException build_corsika_argv(job, mesh_paths, ecuts, bad_cfg)
+    # A TOML integer is a number of GeV too.
+    int_cfg = copy(cfg)
+    int_cfg["gamma_ecut"] = 1
+    argv = build_corsika_argv(job, mesh_paths, ecuts, int_cfg)
+    @test argv[findfirst(==("--gammacut"), argv) + 1] == "1.0"
+
+    # Not a positive number (`true` is a Real): an error, and before
+    # corsika_run! writes the meshes.
+    for bad in ("0.02", true, 0.0, -0.02, NaN, Inf)
+        bad_cfg = copy(cfg)
+        bad_cfg["gamma_ecut"] = bad
+        @test_throws ErrorException build_corsika_argv(job, mesh_paths, ecuts, bad_cfg)
+        base_outdir = mktempdir()
+        @test_throws ErrorException corsika_run!(deepcopy(frames), bad_cfg, base_outdir;
+                                                 executor=(argv, job) -> nothing)
+        @test !isfile(joinpath(base_outdir, "obs_surface.ply"))
+    end
 end
 
 # ============================================================================

@@ -34,6 +34,21 @@ check_corsika_config(config::AbstractDict) =
     _check_config_keys("[corsika]", config, CORSIKA_CONFIG_KEYS)
 
 """
+    _gamma_ecut(config::AbstractDict) -> Union{Nothing, Unitful.Energy}
+
+The optional photon cut `[corsika] gamma_ecut`, given in GeV like the other
+cuts, as a `Quantity`; `nothing` when the key is absent. Errors unless it is a
+positive, finite number (`true` is not one).
+"""
+function _gamma_ecut(config::AbstractDict)
+    haskey(config, "gamma_ecut") || return nothing
+    x = config["gamma_ecut"]
+    (x isa Real && !(x isa Bool) && isfinite(x) && x > 0) || error(
+        "[corsika] gamma_ecut must be a positive number (GeV), got $(repr(x))")
+    return Float64(x) * u"GeV"
+end
+
+"""
     site_file_path(config::Dict) -> String
 
 Path to the site file named by `[corsika] site_file`, checked for existence.
@@ -223,12 +238,9 @@ function build_corsika_argv(job::NamedTuple, mesh_paths::NamedTuple, ecuts, conf
         "--emthin",      string(thinning),
         "-f",            job.outdir,
     ]
-    if haskey(config, "gamma_ecut")
-        gamma_ecut = config["gamma_ecut"]
-        gamma_ecut isa Real || error(
-            "[corsika] gamma_ecut must be a number (GeV), got $(repr(gamma_ecut))")
-        append!(argv, ["--gammacut", string(Float64(gamma_ecut))])
-    end
+    gamma_ecut = _gamma_ecut(config)
+    isnothing(gamma_ecut) ||
+        append!(argv, ["--gammacut", string(ustrip(u"GeV", gamma_ecut))])
     if !isempty(mesh_paths.terrain)
         append!(argv, ["--terrain-mesh", mesh_paths.terrain])
     end
@@ -406,6 +418,7 @@ function corsika_run!(
     prefix::String="corsika",
 )
     check_corsika_config(config)
+    _gamma_ecut(config)  # a bad value fails here, before any mesh is written
     m_frame = _get_last_frame(frames, 'M')
     g_frame = m_frame.g_frame
     d_frame = m_frame.d_frame

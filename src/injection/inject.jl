@@ -176,7 +176,7 @@ absorbed across the forced region, more often near its far end; with the default
 
 The forced region is the rest of the track, from where the neutrino stopped
 (`close_state.position`) to END (`first(intersections)`). The stop is decided in
-one place, `_neutrino_endcap`, so natural transport and the forcing tile the
+one place, `_neutrino_stop`, so natural transport and the forcing tile the
 track whatever box it uses: no overlap, and no gap between the neutrino's stop
 and the start of the forced region.
 
@@ -197,10 +197,10 @@ function force_interaction_vertex(
     pdg_out = _charged_partner(close_state.pdg)
 
     # The forced region: from the neutrino's stop to END, for every flavour.
-    range = _dist_from_end(first(intersections).point, close_state.position)
-    range > 0.0u"m" ||
+    forced_length = _dist_from_end(first(intersections).point, close_state.position)
+    forced_length > 0.0u"m" ||
         error("force_interaction_vertex: the neutrino stopped at END; nothing left to force over")
-    distance, cd, density = find_vertex_distance_by_distance(revd, range, intersections;
+    distance, cd, density = find_vertex_distance_by_distance(revd, forced_length, intersections;
                                                               attenuation_depth = λ)
 
     pout = Coordinate(first(intersections).point.point + revd.point * distance, cs)

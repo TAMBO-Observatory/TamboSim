@@ -279,19 +279,19 @@ function run_injection_regression_tests()
         @test frac_decayed > 0.9
     end
 
-    # ---- taurunner_interface survived-guard contract (ν_μ) ----
-    # taurunner_interface drops leptons TauRunner marks absorbed (survived=false):
-    # it returns the NaN null particle, which inject_neutrinos! filters via its
-    # isnan(energy) gate. Without the guard, a ν_μ that CC-converts deep in the
-    # Earth yields a muon that ranges out (survived=false) but leaks back with a
-    # finite energy as a spurious injection_final_state far underground.
+    # ---- Absorbed leptons leave no final state (ν_μ) ----
+    # A ν_μ that CC-converts deep in the Earth makes a muon that ranges out long
+    # before the detector. The through-Earth propagation ends that chain with no
+    # final state, so the event comes back as the NaN null particle, which
+    # inject_neutrinos! filters via its isnan(energy) gate. A muon that leaked back
+    # with a finite energy would be a spurious injection_final_state far underground.
     #
     # Two deterministic (global-seed, tr_seed) cases pin the contract. Large
     # margins keep the boolean survived outcome robust to minor physics drift:
     #   - seed 247: muon ranges out ~8900 km short of the detector → dropped (isnan)
     #   - seed 176: muon reaches the detector with ~9 km of range to spare → kept
-    # Remove the guard and the "dead" case returns a finite muon → this fails.
-    # If TauRunner / PROPOSAL change materially (both are pinned to `master`), the
+    # If the chain kept the ranged-out muon, the "dead" case would return a finite
+    # muon and this would fail. If TauRunner / PROPOSAL change materially, the
     # seeds may need refreshing: re-scan ν_μ injections for a large-margin
     # absorbed case (range ≪ distance-to-detector) and a clearly-reaching case.
     @testset "MuonNeutrinoInjection: survived-guard drops absorbed leptons" begin

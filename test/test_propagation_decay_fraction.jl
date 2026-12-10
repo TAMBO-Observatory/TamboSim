@@ -56,8 +56,8 @@ function run_propagation_decay_fraction_tests()
     pl = UnitfulPowerLawSampler(gamma, 3e5u"GeV", 1e9u"GeV")
 
     Random.seed!(seed)
-    # taurunner_interface drives PROPOSAL's C++ propagator during Earth transit,
-    # which advances PROPOSAL's own RNG. Seed it here too so this phase is
+    # The through-Earth propagation drives PROPOSAL's C++ propagator, which
+    # advances PROPOSAL's own RNG. Seed it here too so this phase is
     # deterministic regardless of what earlier testsets left it in.
     TamboSim.PP.set_random_seed(Int32(seed))
     fstates = Particle{Float64}[]

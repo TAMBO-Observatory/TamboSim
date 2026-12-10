@@ -21,39 +21,26 @@ function _vertex_column_depth(X, λ)
 end
 
 """
-    find_vertex_distance_by_distance(
-        direction::Direction{T},
-        distance::Quantity{T},
-        intersections::AbstractVector{Intersection{T}},
-        epsilon::Float64=1e-3
-    ) -> Tuple{Quantity{T}, Quantity{T}, Quantity{T}}
+    find_vertex_distance_by_distance(direction, distance, intersections;
+                                     attenuation_depth = Inf * u"g/cm^2")
+        -> (vertex_distance, region_column_depth, vertex_density)
 
-Finds a random interaction vertex along a given `direction` up to a specified `distance`,
-considering varying material densities from `intersections`.
+Draws an interaction vertex in the region from END (`first(intersections)`) out to
+`distance` along `direction`, with the segment densities of `compute_density`.
 
-This function simulates a particle traveling through different media layers (defined by `intersections`).
-It calculates the total column depth encountered and then randomly selects an interaction point
-based on that column depth: uniformly, or, with a finite `attenuation_depth` (keyword, g/cm²),
-attenuated from the far end of the box as in nature (see `_vertex_column_depth`).
-
-# Arguments
-- `direction::Direction{T}`: The direction of particle travel.
-- `distance::Quantity{T}`: The maximum physical distance to consider for interaction.
-- `intersections::AbstractVector{Intersection{T}}`: A sorted list of `Intersection` objects
-  defining the boundaries of different material layers.
-- `epsilon::Float64`: A small value used for numerical stability (default: 1e-3, though not explicitly used in the provided code snippet).
+The vertex is drawn in column depth: uniformly over the region, or, with a finite
+`attenuation_depth` (g/cm²), as the neutrino is absorbed while crossing the region
+from its far end (see `_vertex_column_depth`).
 
 # Returns
-- `Tuple{Quantity{T}, Quantity{T}, Quantity{T}}`: A tuple containing:
-    - The physical distance to the interaction vertex.
-    - The total column depth traversed up to that vertex.
-    - The density of the material at the interaction vertex.
+- the geometric distance from END to the vertex;
+- the column depth of the whole region (END to `distance`), not up to the vertex;
+- the density of the segment holding the vertex.
 """
 function find_vertex_distance_by_distance(
     direction::Direction{T},
     distance::Quantity{T},
-    intersections::I,
-    epsilon::Float64=1e-3;
+    intersections::I;
     attenuation_depth = Inf * u"g/cm^2"
 ) where {T<:Real, I<:AbstractVector{Intersection{T}}}
 
@@ -61,7 +48,6 @@ function find_vertex_distance_by_distance(
     distances = @views compute_lengths(intersections)[2:end]
     @assert length(densities)==length(distances)
     @assert !isempty(densities) "intersections must have at least 2 elements"
-    column_depth = 0.0u"g/cm^2"
     d, cd = 0.0u"m", 0.0u"g/cm^2"
     for (dist, dens) in zip(distances, densities)
         if d + dist > distance
@@ -70,71 +56,6 @@ function find_vertex_distance_by_distance(
         end
         cd += dist * dens
         d += dist
-    end
-
-    target_column_depth = _vertex_column_depth(cd, attenuation_depth)
-    accrued_cd = 0.0u"g/cm^2"
-    accrued_d = 0u"m"
-    for (dist, dens) in zip(distances, densities)
-        segment_cd = dist * dens
-        if segment_cd + accrued_cd > target_column_depth
-            accrued_d += (target_column_depth - accrued_cd) / dens
-            return accrued_d, cd, dens
-        end
-        accrued_d += dist
-        accrued_cd += segment_cd
-    end
-    # Fallback: return final position if loop completes (edge case)
-    return accrued_d, cd, last(densities)
-end
-
-"""
-    find_vertex_distance_by_cd(
-        direction::Direction{T},
-        cd::Quantity{T},
-        intersections::AbstractVector{Intersection{T}},
-        epsilon::Float64=1e-3
-    ) -> Tuple{Quantity{T}, Quantity{T}, Quantity{T}}
-
-Finds a random interaction vertex along a given `direction` up to a specified `column_depth`,
-considering varying material densities from `intersections`.
-
-This function simulates a particle traveling through different media layers (defined by `intersections`).
-It calculates the available column depth and then randomly selects an interaction point
-based on the specified and available column depth: uniformly, or, with a finite
-`attenuation_depth` (keyword, g/cm²), attenuated from the far end of the box as in nature
-(see `_vertex_column_depth`).
-
-# Arguments
-- `direction::Direction{T}`: The direction of particle travel.
-- `cd::Quantity{T}`: The maximum column depth (e.g., in g/cm^2) to consider for interaction.
-- `intersections::AbstractVector{Intersection{T}}`: A sorted list of `Intersection` objects
-  defining the boundaries of different material layers.
-- `epsilon::Float64`: A small value used for numerical stability (default: 1e-3, though not explicitly used in the provided code snippet).
-
-# Returns
-- `Tuple{Quantity{T}, Quantity{T}, Quantity{T}}`: A tuple containing:
-    - The physical distance to the interaction vertex.
-    - The total column depth traversed up to that vertex.
-    - The density of the material at the interaction vertex.
-"""
-function find_vertex_distance_by_cd(
-    direction::Direction{T},
-    cd::Quantity{T},
-    intersections::I,
-    epsilon::Float64=1e-3;
-    attenuation_depth = Inf * u"g/cm^2"
-) where {T<:Real, I<:AbstractVector{Intersection{T}}}
-
-    
-    densities = @views compute_density(intersections, direction)[2:end]
-    distances = @views compute_lengths(intersections)[2:end]
-
-    @assert !isempty(densities) "intersections must have at least 2 elements"
-
-    available_cd = sum([dist*dens for (dist, dens) in zip(distances, densities)])
-    if available_cd < cd
-        cd = available_cd
     end
 
     target_column_depth = _vertex_column_depth(cd, attenuation_depth)
@@ -214,4 +135,3 @@ function compute_lengths(
     end
     return lengths
 end
-        

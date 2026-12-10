@@ -1,10 +1,9 @@
 """
-Custom through-Earth propagation loop for neutrino injection.
+Through-Earth propagation for neutrino injection.
 
-Replaces the wholesale `taurunner_interface` call with an explicit stack-based
-propagation loop that reuses TauRunner's neutrino primitives (column-depth
-stepping, interactions) and PROPOSAL's charged-lepton transport, with a
-flexible per-particle stopping box near the detector-side END of the track.
+A stack-based propagation loop that uses TauRunner's neutrino primitives
+(column-depth stepping, interactions) and PROPOSAL's charged-lepton transport,
+with a per-particle stopping box near the detector-side END of the track.
 
 Coordinate spine: geometric distance along the actual backward-traced ray,
 measured from the true END (`first(intersections)`, the detector-side point).
@@ -22,11 +21,10 @@ import TauRunner as TR
 # =============================================================================
 # Anomaly accounting
 #
-# Some chains end in a state we cannot turn into a final particle. Raising there
-# would not be loud: `_inject_neutrino_event_impl` wraps this whole call in a
-# try/catch that drops the event and logs a backtrace, so an exception costs a
-# flooded log and buys nothing an ordinary cull does not. Count them instead, so
-# the rate is inspectable and a rare corner cannot masquerade as a clean run.
+# Some chains end in a state we cannot turn into a final particle. These are rare
+# corners of the transport, not bugs, so raising (which stops the whole run: see
+# `_inject_neutrino_event_impl`) would be too strong. Cull and count them instead,
+# so the rate is inspectable and a rare corner cannot masquerade as a clean run.
 # =============================================================================
 
 const _propagation_anomalies = Dict{Symbol,Int}()
@@ -247,7 +245,7 @@ to `force_interaction_vertex`, which forces its vertex over the rest of the trac
     neutrino's interaction length (`tr_p`, at the same energy);
   - ν_μ -> the muon box: the muon range in rock at the full neutrino energy (the
     largest muon box this neutrino can make), already a column depth;
-  - other flavours -> 1/1000 of the mean free path, as before.
+  - ν_e -> 1/1000 of the mean free path (its CC electron is not transported).
 
 The ν_τ and ν_μ boxes are capped at the track.
 """

@@ -178,8 +178,7 @@ The forced region is the rest of the track, from where the neutrino stopped
 (`close_state.position`) to END (`first(intersections)`). The stop is decided in
 one place, `_neutrino_endcap`, so natural transport and the forcing tile the
 track whatever box it uses: no overlap, and no gap between the neutrino's stop
-and the start of the forced region (forcing over the lepton box at the outgoing
-energy left one, whose crossing the weight never counted).
+and the start of the forced region.
 
 # Returns
 - `(final_state, eout, cd, density)` tuple with the interaction results.
@@ -330,10 +329,10 @@ function _inject_neutrino_event_impl(
             return initial_state, close_state, Particle(T), nothing
         end
 
-        # Force interaction for neutrino output. force_interaction_vertex derives
-        # END internally as first(intersections).point — the through-Earth step above
-        # now uses the same end point, for consistency. The CC cross section and the
-        # lepton energy come from the cross sections the through-Earth step used.
+        # Force a CC interaction over the rest of the track. force_interaction_vertex
+        # reads END as first(intersections).point, the end point the through-Earth
+        # step used. The CC cross section and the lepton energy come from the cross
+        # sections the through-Earth step used.
         sigma, eout, dsigma = _cc_interaction(close_state)
         sigma_tot = _total_cross_section(close_state)
         final_state, eout, cd, density = force_interaction_vertex(
@@ -379,8 +378,8 @@ Simulates the injection and initial interaction of a neutrino into the Earth.
 This function performs several steps:
 1. Samples a neutrino trajectory based on `as` and determines the detector element it targets.
 2. Constructs the initial neutrino `Particle` state, sampling its energy from `pl`.
-3. Propagates the neutrino through the Earth's media using an interface (e.g., `taurunner_interface`)
-   to determine its state near the interaction point (`close_state`).
+3. Propagates the neutrino through the Earth ([`propagate_through_the_earth!`](@ref))
+   to its stop near the detector (`close_state`).
 4. If the `close_state` is a neutrino, it forces an interaction (based on `xs`) and
    determines the final state (`final_state`) and its interaction vertex.
 5. Builds a `PhaseSpacePoint` recording the per-event phase-space coordinates
@@ -401,7 +400,7 @@ This function performs several steps:
 - `detector_bvh::Union{BVHTree{T}, Nothing}`: Optional pre-computed BVH for detector triangles. If `nothing`, built from `detector_triangles`.
 - `detector_areas::Union{Vector{Quantity{T,ldim^2,typeof(u"m^2")}}, Nothing}`: Optional pre-computed detector areas. If `nothing`, computed from `detector_triangles`.
 - `epsilon`: A small offset distance to avoid self-intersections when casting rays (default: 1e-6 m).
-- `tr_seed`: Seed for the `taurunner_interface` (if used).
+- `tr_seed`: Seed of the event's through-Earth propagation.
 
 # Returns
 - `Tuple{Particle, Particle, Particle, Union{PhaseSpacePoint, Nothing}}`:
@@ -732,9 +731,9 @@ in place by:
      Earth entry point with source-spectrum energy. Position is the
      outermost intersection of the backward ray with the terrain or
      PREM sphere; energy is a draw from the source power law.
-   - `<prefix>_taurunner_output_state` — TauRunner's output: the particle
-     (neutrino or tau) at the point where the stopping condition fired,
-     somewhere along the path through the Earth toward the detector.
+   - `<prefix>_taurunner_output_state` — the through-Earth propagation's
+     output (the key keeps its historical name): the neutrino at its stop, or
+     the charged lepton that reached its box.
    - `<prefix>_final_state`            — the forced CC interaction vertex
      inside rock (omitted when no rock crossing is found along the trajectory).
    - `phase_space_point`               — per-event phase-space coordinates

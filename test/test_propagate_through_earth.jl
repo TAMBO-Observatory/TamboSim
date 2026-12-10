@@ -134,9 +134,9 @@ function _chain_violations(steps, prof, end_point, revd)
         length(r.pushes) <= 1 || note("more than one follow-on particle")
         for q in out
             # On the injection ray, between END and the step's start, no energy gained.
-            # Current behaviour, possibly unintended: a regenerated ν_τ keeps
-            # PROPOSAL's decay-product direction (~µrad off the ray), so a τ born
-            # from it is transported off the ray; the drift stays well under `tol`.
+            # A regenerated ν_τ takes the direction of the τ at its decay point as
+            # PROPOSAL left it, so the chain can drift off the ray; the drift stays
+            # well under `tol`.
             norm((q.position - (dist(q) * revd + end_point)).point) <= tol || note("left the ray")
             dist(q) <= dist(p) + tol || note("moved away from END")
             q.energy <= p.energy || note("gained energy")
@@ -246,7 +246,7 @@ function run_propagate_through_earth_tests()
         Random.seed!(7)
         X = 1e6u"g/cm^2"
         x = ustrip(u"g/cm^2", X)
-        # infinite attenuation depth: uniform in [0, X], as before
+        # infinite attenuation depth: uniform in [0, X]
         u = [ustrip(u"g/cm^2", _vertex_column_depth(X, Inf * u"g/cm^2")) for _ in 1:20_000]
         @test all(0 .<= u .<= x)
         @test sum(u) / length(u) ≈ x / 2 rtol=0.02
@@ -744,8 +744,8 @@ function run_propagate_through_earth_tests()
         reset_propagation_anomalies!()
 
         # ν_μ on a chord about two muon boxes long. The ν_μ stops at the largest μ
-        # box it can make (#116), so a CC muon is born outside its box and is
-        # either carried to the edge or ranged out.
+        # box it can make, so a CC muon is born outside its box and is either
+        # carried to the edge or ranged out.
         numu = Particle(ParticleType(14), 1e10u"GeV", last(ixs_short).point, d_short)
         kinds, violations, finals = _run_chains(numu, ixs_short, prem, bvh, 1:100)
         @test isempty(violations)

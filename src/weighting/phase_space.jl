@@ -149,10 +149,16 @@ function (ps::NeutrinoInjectionPS)(pt::ForcedNeutrinoInteractionPoint)
     mc  *= pt.rho / pt.cd
     mc  *= pt.dsigma / pt.sigma
 
-    # Physical interaction probability density along the trajectory. The
-    # probability of a CC interaction in a box of column depth cd is
-    # (σ_CC/σ_tot)(1 − exp(−σ_tot cd/m)): the neutrino is absorbed as it crosses
-    # the box. Its first-order term, σ_CC cd/m, is what σ_tot = 0 gives.
+    # Physical interaction probability density along the trajectory.
+    #
+    # The vertex is drawn as the neutrino is absorbed across the forced region and
+    # the lepton energy from TauRunner's differential cross section, the same
+    # densities the physics has, so the per-vertex factors rho/cd and dsigma cancel
+    # between `mc` and `phys`. What remains is the probability that the neutrino has
+    # a CC interaction somewhere in the forced region, of column depth cd:
+    # (σ_CC/σ_tot)(1 − exp(−σ_tot cd/m)). Frames written before σ_tot was stored
+    # load with σ_tot = 0, which gives the first-order term σ_CC cd/m they were
+    # weighted with.
     miso = speedoflight^(-2) * (938.27208816u"MeV" + 939.5654133u"MeV") / 2
     τtot = uconvert(NoUnits, pt.cd * pt.sigma_tot / miso)
     phys  = pt.cd / miso

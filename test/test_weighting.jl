@@ -53,6 +53,7 @@ function run_weighting_tests()
     @testset "PhaseSpace functors" begin
         test_forced_neutrino_functor_matches_old_formula()
         test_forced_neutrino_exact_interaction_probability()
+        test_forced_neutrino_point_from_old_file()
         test_upstream_neutrino_functor_matches_old_formula()
         test_cr_functor_matches_old_formula()
         test_compatibility_energy_out_of_bounds()
@@ -110,9 +111,10 @@ end
 function test_forced_neutrino_functor_matches_old_formula()
     ps = _test_neutrino_ps()
     # Distinct sigma vs dsigma so a swap between the two would actually fail.
+    # sigma_tot = 0: the linear interaction probability of the old formula.
     pt = ForcedNeutrinoInteractionPoint(1e4u"GeV", π/4, 1.0, 500.0u"m^2",
                                         100.0u"g/cm^2", 2.65u"g/cm^3",
-                                        2e-36u"cm^2", 7e-38u"cm^2")
+                                        2e-36u"cm^2", 7e-38u"cm^2", 0.0u"cm^2")
 
     result = ps(pt)
 
@@ -138,10 +140,18 @@ function test_forced_neutrino_exact_interaction_probability()
         # the weight is 1 / the functor, so the ratio is P_exact / P_linear
         @test lin / ex ≈ (-expm1(-τ) / τ) rtol=1e-10
     end
-    # σ_tot = 0 is the linear probability, as with the 8-field constructor
-    pt8 = ForcedNeutrinoInteractionPoint(1e4u"GeV", π/4, 1.0, 500.0u"m^2",
-                                         1e6u"g/cm^2", 2.65u"g/cm^3", σcc, dσ)
-    @test ps(pt8) == ps(point(1e6u"g/cm^2", 0.0u"cm^2"))
+end
+
+function test_forced_neutrino_point_from_old_file()
+    # The example outputs predate `sigma_tot` and hold 8-field points: they load
+    # with sigma_tot = 0, the linear probability they were weighted with.
+    frames = load_frames(joinpath(get_tambosim_path(), "examples", "resources",
+                                  "example_output.jld2"))
+    pts = [q["phase_space_point"] for q in frames.q_frames if haskey(q, "phase_space_point")]
+    forced = filter(p -> p isa ForcedNeutrinoInteractionPoint, pts)
+    @test !isempty(forced)
+    @test all(p -> p.sigma_tot == 0.0u"cm^2", forced)
+    @test all(p -> p.sigma > 0.0u"cm^2" && p.cd > 0.0u"g/cm^2", forced)
 end
 
 function test_upstream_neutrino_functor_matches_old_formula()

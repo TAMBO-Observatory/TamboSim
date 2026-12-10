@@ -4,7 +4,7 @@
 #
 # Cosmic-ray protons are surface-injected primaries: every primary is
 # guaranteed to produce a shower (no forced CC interaction is needed),
-# so this config has no [proposal] section and no xs_location key —
+# so this config has no [proposal] section —
 # inject_cosmicrays! reads the spectrum/angular fields plus the optional
 # altitude. The primary species is set by `pdg` (raw PDG code) OR by an
 # `A`/`Z` pair for a nucleus — supply exactly one form. The resolved pdg

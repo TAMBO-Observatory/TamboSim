@@ -24,7 +24,7 @@
 # Topics covered:
 #   1. Inputs to inject_neutrinos!: the geometry G frame + the [injection] TOML table
 #   2. Run inject_neutrinos! and survey the result (M frame + Q frames + new keys)
-#   3. The samplers and cross section that did the per-event work
+#   3. The samplers that did the per-event work
 #   4. The three injection states and how the sampling inversion sets them
 #   5. phase_space_point — the per-event handoff to the weighting walkthrough
 #   6. Failure mode: when an injected direction doesn't see any rock
@@ -68,7 +68,6 @@ injection_config["seed"] = SEED
 @show injection_config["gamma"];                          # spectral index for the power-law sampler
 @show injection_config["thetamin"], injection_config["thetamax"];   # zenith box (degrees)
 @show injection_config["phimin"],   injection_config["phimax"];     # azimuth box (degrees)
-@show injection_config["xs_location"];                    # path to cross-section table
 @show injection_config["seed"];                       # RNG seed
 @show injection_config["nevent"];                         # number of primaries to throw
 
@@ -101,26 +100,24 @@ q1["event_id"]                      # 1
 sort(collect(keys(q1.data)))        # event_id, injection_*_state, phase_space_point
 
 # =============================================================================
-# 3. The samplers and cross section that did the per-event work
+# 3. The samplers that did the per-event work
 # =============================================================================
-# The per-event loop in inject_neutrinos! draws from three machines, all configured
+# The per-event loop in inject_neutrinos! draws from two samplers, both configured
 # from the [injection] table:
 #
 #   UnitfulPowerLawSampler     energy ∈ [emin, emax] GeV with dN/dE ∝ E^-gamma
 #   UniformAngularSampler      direction uniformly in the zenith/azimuth box
-#   CrossSection               neutrino-nucleon σ(E) interpolated from a table
 #
-# These don't survive on the frames after inject_neutrinos! returns, so to inspect
+# The neutrino cross sections are not configured here: the through-Earth
+# propagation and the forced interaction both use TauRunner's (CSMS).
+#
+# The samplers don't survive on the frames after inject_neutrinos! returns, so to inspect
 # them we re-construct a copy here — these are the same constructors inject_neutrinos! uses
 # internally.
 
 @doc TamboSim.UnitfulPowerLawSampler
 
 @doc TamboSim.UniformAngularSampler
-
-# The cross-section table that ships with the canonical config:
-xs = TamboSim.CrossSection(injection_config["xs_location"])
-xs                                  # struct fields show the energy grid + σ values
 
 # =============================================================================
 # 4. The three injection states

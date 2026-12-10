@@ -28,10 +28,6 @@ struct ForcedNeutrinoInteractionPoint <: PhaseSpacePoint
     sigma_tot :: Quantity{Float64, ldim^2, typeof(u"cm^2")}   # CC + NC; 0 = linear interaction probability
 end
 
-# Without `sigma_tot`, the interaction probability is the linear one, as before.
-ForcedNeutrinoInteractionPoint(E, theta, phi, area, cd, rho, sigma, dsigma) =
-    ForcedNeutrinoInteractionPoint(E, theta, phi, area, cd, rho, sigma, dsigma, 0.0u"cm^2")
-
 # Files written before `sigma_tot` existed hold 8 fields: `load_frames` reads them
 # back with sigma_tot = 0, the linear probability they were weighted with.
 JLD2.rconvert(::Type{ForcedNeutrinoInteractionPoint}, nt::NamedTuple) =

@@ -20,7 +20,7 @@ import TamboSim: _ColumnDepthProfile, _e_of_Xcd, _Xcd_of_e, _neutrino_stop, part
               deep_propagator, generate_config, force_interaction_vertex,
               _build_column_depth_profile, compute_density_prem, AIR_DENSITY,
               propagation_anomalies, reset_propagation_anomalies!,
-              precompute_detector_properties, inject_neutrino_event, CrossSection,
+              precompute_detector_properties, inject_neutrino_event,
               init_proposal, ParticleType, _cc_interaction, _vertex_column_depth,
               compute_density_prem, _build_column_depth_profile, _dist_from_end,
               propagate_through_the_earth!, _neutrino_macrostep, _charged_macrostep,
@@ -360,8 +360,6 @@ function run_propagate_through_earth_tests()
     # injection, whose direction points into the Earth by construction.
     d_frame = TamboSim._get_last_frame(frames_geo, 'D')
     cs = g_frame["cs"]
-    xs = CrossSection(get_tambosim_path() *
-                      "/resources/cross_section_tables/cross_sections.h5:CSMS_nutau")
     detector_props = precompute_detector_properties(g_frame["topography"],
                                                     d_frame["detector_region"])
     as = UniformAngularSampler(deg2rad(0.0), deg2rad(117.0), deg2rad(90.0), deg2rad(290.0))
@@ -371,7 +369,7 @@ function run_propagate_through_earth_tests()
     entry = nothing
     for _ in 1:50
         istate, _, _, _ = inject_neutrino_event(16, prem, bvh, cs, d_frame["detector_region"],
-                                                as, pl, xs, detector_props; tr_seed=rand(UInt32))
+                                                as, pl, detector_props; tr_seed=rand(UInt32))
         if !isnan(ustrip(u"GeV", istate.energy))
             entry = istate
             break
@@ -616,7 +614,7 @@ function run_propagate_through_earth_tests()
         @test box_out < stop_e
 
         Random.seed!(11)
-        forced = [force_interaction_vertex(nu, xs, ixs_mid, cs, d_mid; eout, sigma_tot = 1e-40u"cm^2")
+        forced = [force_interaction_vertex(nu, ixs_mid, cs, d_mid; eout, sigma_tot = 1e-40u"cm^2")
                   for _ in 1:2000]
         ds = [_dist_from_end(END, f[1].position) for f in forced]
         @test all(0.0u"m" .<= ds .<= stop_e + 1e-6u"m")
@@ -625,11 +623,12 @@ function run_propagate_through_earth_tests()
         @test count(>(box_out), ds) / length(ds) > 0.3
         # The forced column depth runs from END to the stop. It is summed with the nominal
         # rock density, the profile with PREM, so they agree to a few percent.
-        @test all(f -> f[3] == forced[1][3], forced)
-        @test forced[1][3] ≈ _Xcd_of_e(prof, stop_e) rtol = 0.05
+        @test all(f -> f[2] == forced[1][2], forced)
+        @test forced[1][2] ≈ _Xcd_of_e(prof, stop_e) rtol = 0.05
 
         @test_throws ErrorException force_interaction_vertex(Particle(ParticleType(16), E, END, d_mid),
-                                                             xs, ixs_mid, cs, d_mid; eout)
+                                                             ixs_mid, cs, d_mid; eout,
+                                                             sigma_tot = 1e-40u"cm^2")
 
         # At 1 EeV the stop is the λ/100 cap, far inside the τ box, and the forcing
         # covers exactly the stretch from there to END.
@@ -640,10 +639,10 @@ function run_propagate_through_earth_tests()
         stop9 = _e_of_Xcd(prof, X9)
         @test stop9 < particle_vacuum_range(ParticleType(15), 0.5 * E9) / 10
         nu9 = Particle(ParticleType(16), E9, stop9 * revd + END, d_mid)
-        forced9 = [force_interaction_vertex(nu9, xs, ixs_mid, cs, d_mid; eout = 0.5 * E9,
+        forced9 = [force_interaction_vertex(nu9, ixs_mid, cs, d_mid; eout = 0.5 * E9,
                                             sigma_tot = 1e-40u"cm^2") for _ in 1:500]
         @test all(f -> _dist_from_end(END, f[1].position) <= stop9 + 1e-6u"m", forced9)
-        @test forced9[1][3] ≈ X9 rtol = 0.05
+        @test forced9[1][2] ≈ X9 rtol = 0.05
     end
 
     @testset "Charged-lepton macrostep stops at its box edge" begin

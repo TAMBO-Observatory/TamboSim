@@ -9,11 +9,11 @@ key statistical properties remain consistent across code changes:
 - Fraction of events where the injection final state is in air
 
 Uses fixed random seeds for deterministic reproducibility.
-Requires HDF5 geometry and cross-section data files.
+Requires the committed Colca geometry.
 """
 
 import TamboSim: UnitfulPowerLawSampler, UniformAngularSampler, CoordinateSystem,
-              precompute_detector_properties, inject_neutrino_event, CrossSection,
+              precompute_detector_properties, inject_neutrino_event,
               init_proposal, proposal_propagate, is_proposal_available
 
 """
@@ -31,7 +31,7 @@ function isinair(particle, prem, bvh)
     return length(intersect_all(prem, bvh, ray)) == 0
 end
 
-function run_injection(prem, bvh, cs, detector_region, xs, detector_props, as, gamma, n_events, seed)
+function run_injection(prem, bvh, cs, detector_region, detector_props, as, gamma, n_events, seed)
     pl = UnitfulPowerLawSampler(gamma, 3e5u"GeV", 1e9u"GeV")
     Random.seed!(seed)
 
@@ -41,7 +41,7 @@ function run_injection(prem, bvh, cs, detector_region, xs, detector_props, as, g
 
     for i in 1:n_events
         tr_seed = rand(UInt32)
-        istate, cstate, fstate, wp = inject_neutrino_event(16, prem, bvh, cs, detector_region, as, pl, xs, detector_props; tr_seed=tr_seed)
+        istate, cstate, fstate, wp = inject_neutrino_event(16, prem, bvh, cs, detector_region, as, pl, detector_props; tr_seed=tr_seed)
         e_val = ustrip(u"GeV", istate.energy)
         if !isnan(e_val)
             push!(initial_energies, e_val)
@@ -70,7 +70,6 @@ end
 
 function run_injection_regression_tests()
     geometry_path = get_tambosim_path() * "/resources/geometry/colca_valley_3000.jld2"
-    xs_path = get_tambosim_path() * "/resources/cross_section_tables/cross_sections.h5:CSMS_nutau"
 
     frames_geo = load_frames(geometry_path)
     g_frame = TamboSim._get_last_frame(frames_geo, 'G')
@@ -81,7 +80,6 @@ function run_injection_regression_tests()
     topography      = g_frame["topography"]
     detector_region = d_frame["detector_region"]
 
-    xs = CrossSection(xs_path)
     detector_props = precompute_detector_properties(topography, detector_region)
     as = UniformAngularSampler(deg2rad(0.0), deg2rad(117.0), deg2rad(90.0), deg2rad(290.0))
 
@@ -99,7 +97,7 @@ function run_injection_regression_tests()
         tr_seed = UInt32(3723491101)
 
         istate, cstate, fstate, wp = inject_neutrino_event(
-            16, prem, bvh, cs, detector_region, as, pl, xs, detector_props; tr_seed=tr_seed
+            16, prem, bvh, cs, detector_region, as, pl, detector_props; tr_seed=tr_seed
         )
 
         # Injection must succeed
@@ -134,7 +132,7 @@ function run_injection_regression_tests()
         # Reproducibility: same seeds must give identical results
         Random.seed!(3)
         istate2, cstate2, fstate2, wp2 = inject_neutrino_event(
-            16, prem, bvh, cs, detector_region, as, pl, xs, detector_props; tr_seed=tr_seed
+            16, prem, bvh, cs, detector_region, as, pl, detector_props; tr_seed=tr_seed
         )
         @test istate2.energy == istate.energy
         @test fstate2.energy == fstate.energy
@@ -152,8 +150,8 @@ function run_injection_regression_tests()
     seed = 925
 
     # Run both gammas once, reuse results across testsets
-    r1 = run_injection(prem, bvh, cs, detector_region, xs, detector_props, as, 1.0, n_events, seed)
-    r2 = run_injection(prem, bvh, cs, detector_region, xs, detector_props, as, 2.0, n_events, seed)
+    r1 = run_injection(prem, bvh, cs, detector_region, detector_props, as, 1.0, n_events, seed)
+    r2 = run_injection(prem, bvh, cs, detector_region, detector_props, as, 2.0, n_events, seed)
 
     # ---- Gamma = 1.0 (flat spectrum) ----
     @testset "Injection gamma=1.0" begin
@@ -207,7 +205,7 @@ function run_injection_regression_tests()
         Random.seed!(prop_seed)
         for i in 1:n_prop_events
             tr_seed = rand(UInt32)
-            istate, cstate, fstate, wp = inject_neutrino_event(16, prem, bvh, cs, detector_region, as, pl, xs, detector_props; tr_seed=tr_seed)
+            istate, cstate, fstate, wp = inject_neutrino_event(16, prem, bvh, cs, detector_region, as, pl, detector_props; tr_seed=tr_seed)
             if !isnan(fstate.energy)
                 push!(fstates, fstate)
             end
@@ -300,14 +298,14 @@ function run_injection_regression_tests()
         # not-survived: muon ranges out far from the detector → guard returns null
         Random.seed!(247)
         _, _, fstate_dead, _ = inject_neutrino_event(
-            14, prem, bvh, cs, detector_region, as, pl_munu, xs, detector_props; tr_seed=UInt32(100247)
+            14, prem, bvh, cs, detector_region, as, pl_munu, detector_props; tr_seed=UInt32(100247)
         )
         @test isnan(fstate_dead.energy)
 
         # survived: muon reaches the detector → finite muon final state
         Random.seed!(176)
         _, _, fstate_live, _ = inject_neutrino_event(
-            14, prem, bvh, cs, detector_region, as, pl_munu, xs, detector_props; tr_seed=UInt32(100176)
+            14, prem, bvh, cs, detector_region, as, pl_munu, detector_props; tr_seed=UInt32(100176)
         )
         @test !isnan(fstate_live.energy)
         @test abs(Int(fstate_live.pdg)) == 13

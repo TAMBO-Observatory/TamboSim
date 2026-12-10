@@ -173,24 +173,26 @@ function run_injection_regression_tests()
     @testset "Injection gamma=1.0" begin
         # mean_log_e only depends on the energy sampler, not on the propagation: for
         # E^-1 on [3e5, 1e9] GeV, <log10 E> = 7.2386 with sd 1.017, so ~4200 valid
-        # events give σ = 0.016. Centred on the analytic value with ~3σ (the old
+        # events give σ = 0.016. Centered on the analytic value with ~3σ (the old
         # 7.228 ± 0.02 was one seed's draw, ~1σ wide, and tripped on any RNG change).
         @test isapprox(r1.mean_log_e, 7.239, atol=0.05)
-        @test isapprox(r1.frac_successful, 0.418, atol=0.02)
+        # Seeds 925–934: mean 0.420, seed-to-seed sd 0.0055; the window is ~3.5 sd.
+        @test isapprox(r1.frac_successful, 0.420, atol=0.02)
         # Decimated mesh has gaps, so more taus exit in air than with the full mesh:
         # almost all of these are forced vertices in stretches the injection trace
-        # reads as rock. Seeds 925–934: mean 0.098, seed-to-seed sd 0.0065; the
+        # reads as rock. Seeds 925–934: mean 0.100, seed-to-seed sd 0.007; the
         # window is ~3 sd.
-        @test isapprox(r1.frac_in_air, 0.098, atol=0.02)
+        @test isapprox(r1.frac_in_air, 0.100, atol=0.02)
     end
 
     # ---- Gamma = 2.0 (steeper spectrum) ----
     @testset "Injection gamma=2.0" begin
         # Analytic <log10 E> for E^-2 on [3e5, 1e9] GeV is 5.9104 (sd 0.430, σ = 0.007).
         @test isapprox(r2.mean_log_e, 5.910, atol=0.02)
+        # Seeds 925–934: mean 0.419, sd 0.0053.
         @test isapprox(r2.frac_successful, 0.419, atol=0.02)
-        # Seeds 925–934: mean 0.072, sd 0.0055 (see γ = 1).
-        @test isapprox(r2.frac_in_air, 0.072, atol=0.017)
+        # Seeds 925–934: mean 0.073, sd 0.0056 (see γ = 1).
+        @test isapprox(r2.frac_in_air, 0.073, atol=0.017)
     end
 
     # ---- Cross-gamma consistency ----

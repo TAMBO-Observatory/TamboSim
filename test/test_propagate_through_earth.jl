@@ -508,6 +508,19 @@ function run_propagate_through_earth_tests()
         end
     end
 
+    @testset "Forcing is limited to TauRunner's differential table" begin
+        trxs = TamboSim._tr_xs[]
+        E_min, E_max = TamboSim._forced_energy_range()
+        @test E_min ≈ 1e3u"GeV" rtol=1e-9
+        @test E_max ≈ 1e12u"GeV" rtol=1e-9
+        # Outside the table TauRunner returns its edge value: the lepton-energy
+        # spectrum below E_min would be the one at E_min.
+        # (differential_cross_section divides the tabulated value by E; undo that.)
+        tabulated(E_GeV) = TamboSim.TR.differential_cross_section(trxs, E_GeV * 1e9, 0.5, "nu", :CC) * E_GeV
+        @test tabulated(100.0) == tabulated(500.0) == tabulated(ustrip(u"GeV", E_min))
+        @test tabulated(2e3) != tabulated(ustrip(u"GeV", E_min))
+    end
+
     @testset "The lepton energy fraction is read back from interact!" begin
         # interact! sets E_out = z (E_in − EMIN) + EMIN, for z on its grid; reading z
         # back from E_out lands on that grid.

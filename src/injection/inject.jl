@@ -255,8 +255,21 @@ end
 "TauRunner's name for the neutrino type of `pdg`: \"nu\" or \"nubar\"."
 _nutype(pdg) = Int(pdg) < 0 ? "nubar" : "nu"
 
-"Neutrinos that reach their stop below this energy are not forced to interact."
-const FORCED_INTERACTION_MIN_ENERGY = 100.0u"GeV"
+"""
+    _forced_energy_range(trxs = _tr_xs[]) -> (E_min, E_max)
+
+The neutrino energies at which TauRunner tabulates the CC differential cross
+section (1 TeV to 10¹² GeV for CSMS), from which `_cc_interaction` draws the
+lepton energy. Outside them the table returns its edge value, so a neutrino that
+reaches its stop below `E_min` is not forced to interact, and one above `E_max`
+is an error.
+"""
+function _forced_energy_range(trxs = _tr_xs[])
+    cc = [spl for ((_, _, interaction), spl) in trxs.differential_splines if interaction == :CC]
+    lo = maximum(spl -> first(spl.tx), cc)
+    hi = minimum(spl -> last(spl.tx), cc)
+    return _tr_energy(exp(lo)), _tr_energy(exp(hi))
+end
 
 """
 Internal implementation of inject_neutrino_event containing the core logic.
@@ -340,9 +353,13 @@ function _inject_neutrino_event_impl(
             return initial_state, close_state, close_state, point
         end
 
-        if close_state.energy < FORCED_INTERACTION_MIN_ENERGY
+        E_min, E_max = _forced_energy_range()
+        if close_state.energy < E_min
             return initial_state, close_state, Particle(T), nothing
         end
+        close_state.energy <= E_max || error(
+            "_inject_neutrino_event_impl: the neutrino reached its stop at $(close_state.energy), " *
+            "above TauRunner's differential cross-section table (up to $E_max)")
 
         # Force a CC interaction over the rest of the track, with the END, the
         # profile and the cross sections the through-Earth step used.

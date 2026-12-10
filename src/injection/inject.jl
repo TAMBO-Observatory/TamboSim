@@ -160,7 +160,7 @@ function validate_earth_trajectory(
 end
 
 """
-    force_interaction_vertex(close_state, intersections, cs, d, rng; eout, sigma_tot)
+    force_interaction_vertex(close_state, prof, end_point, cs, d, rng; eout, sigma_tot)
         -> (final_state, cd, density)
 
 Places the forced charged-current vertex of the neutrino `close_state`, drawn
@@ -171,17 +171,19 @@ absorbed across the forced region, more often near its far end; `sigma_tot = 0`
 places it uniformly in column depth.
 
 The forced region is the rest of the track, from where the neutrino stopped
-(`close_state.position`) to END (`first(intersections)`). The stop is decided in
-one place, `_neutrino_stop`, so natural transport and the forcing tile the
-track whatever box it uses: no overlap, and no gap between the neutrino's stop
-and the start of the forced region.
+(`close_state.position`) to END (`end_point`), and its column depth is read from
+the track's profile `prof`, the one the neutrino was transported over. The stop
+is decided in one place, `_neutrino_stop`, so natural transport and the forcing
+tile the track whatever box it uses: no overlap, and no gap between the
+neutrino's stop and the start of the forced region.
 
 `cd` is the column depth of the forced region and `density` the density at the
 vertex.
 """
 function force_interaction_vertex(
     close_state::Particle,
-    intersections,
+    prof,
+    end_point::Coordinate,
     cs::CoordinateSystem,
     d::Direction{T},
     rng::AbstractRNG;
@@ -193,13 +195,14 @@ function force_interaction_vertex(
     pdg_out = _charged_partner(close_state.pdg)
 
     # The forced region: from the neutrino's stop to END, for every flavour.
-    forced_length = _dist_from_end(first(intersections).point, close_state.position)
+    forced_length = _dist_from_end(end_point, close_state.position)
     forced_length > 0.0u"m" ||
         error("force_interaction_vertex: the neutrino stopped at END; nothing left to force over")
-    distance, cd, density = find_vertex_distance_by_distance(revd, forced_length, intersections, rng;
-                                                              attenuation_depth = λ)
+    cd = _Xcd_of_e(prof, forced_length)
+    distance = _e_of_Xcd(prof, _vertex_column_depth(cd, λ, rng))
+    density = _density_at(prof, distance)
 
-    pout = Coordinate(first(intersections).point.point + revd.point * distance, cs)
+    pout = Coordinate(end_point.point + revd.point * distance, cs)
     final_state = Particle(pdg_out, eout, pout, d)
 
     return final_state, cd, density
@@ -301,10 +304,10 @@ function _inject_neutrino_event_impl(
     earth_entry = last(intersections).point
     initial_state = Particle(ParticleType(pdg), initial_energy, earth_entry, d)
 
-    # END of the track: the detector-side (closest) intersection. Computed once
-    # and handed to the through-Earth step so it references the same point that
-    # force_interaction_vertex independently reads as `first(intersections)`.
+    # END of the track, the detector-side (closest) intersection, and the column
+    # depth back from it: built once, shared by the through-Earth step and the forcing.
     end_point = first(intersections).point
+    prof = _build_column_depth_profile(intersections, prem, revd)
 
     # Everything from here on is drawn from the event's own random state, so the
     # event replays from its sampled trajectory, energy and `tr_seed` alone.
@@ -313,7 +316,7 @@ function _inject_neutrino_event_impl(
 
     local close_state, final_state, point
     try
-        finals = propagate_through_the_earth!(initial_state, intersections, end_point, prem, bvh, rng)
+        finals = propagate_through_the_earth!(initial_state, prof, end_point, prem, bvh, rng)
 
         # NeutrinoInjection carries a single injection_final_state.
         length(finals) > 1 &&
@@ -341,14 +344,12 @@ function _inject_neutrino_event_impl(
             return initial_state, close_state, Particle(T), nothing
         end
 
-        # Force a CC interaction over the rest of the track. force_interaction_vertex
-        # reads END as first(intersections).point, the end point the through-Earth
-        # step used. The CC cross section and the lepton energy come from the cross
-        # sections the through-Earth step used.
+        # Force a CC interaction over the rest of the track, with the END, the
+        # profile and the cross sections the through-Earth step used.
         sigma, eout, dsigma = _cc_interaction(close_state, rng)
         sigma_tot = _total_cross_section(close_state)
         final_state, cd, density = force_interaction_vertex(
-            close_state, intersections, cs, d, rng; eout, sigma_tot
+            close_state, prof, end_point, cs, d, rng; eout, sigma_tot
         )
 
         point = ForcedNeutrinoInteractionPoint(

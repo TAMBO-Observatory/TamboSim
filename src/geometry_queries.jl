@@ -187,9 +187,10 @@ end
 Rock path length and column depth a `ray` crosses through the topography
 mesh `bvh`, out to a distance `cap` along the ray.
 
-Segments are classified air vs rock by [`compute_density`](@ref): a segment
-denser than `AIR_DENSITY` counts as rock, and only rock segments contribute
-to the returned totals. The final segment is clipped at `cap`.
+A segment is rock where the mesh puts it below ground, as in
+[`segment_media`](@ref), and the terrain's rock is standard rock
+(`ROCK_DENSITY`). Only the mesh is consulted, not the Earth model under it.
+The final segment is clipped at `cap`.
 
 # Returns
 - `(path_length, grammage)` — rock path length (`u"km"`) and column depth
@@ -199,15 +200,14 @@ function rock_traversed(ray::Ray{T}, bvh::BVHTree;
                         cap::Quantity = Inf * u"m") where {T}
     ixs = Vector{Intersection{T}}(intersect_all(bvh, ray))
     isempty(ixs) && return (0.0u"km", 0.0u"g/cm^2")
-    dens = compute_density(ixs, ray.direction)
     lens = compute_lengths(ixs)
     pathlen, grammage, remaining = 0.0u"m", 0.0u"g/cm^2", cap
-    for (l, ρ) in zip(lens, dens)
+    for (l, ix) in zip(lens, ixs)
         remaining <= 0.0u"m" && break
         seg = min(l, remaining)                # clip the final partial segment
-        if ρ > AIR_DENSITY                     # rock segment
+        if !_segment_is_air(ix, ray.direction)
             pathlen  += seg
-            grammage += ρ * seg
+            grammage += ROCK_DENSITY * seg
         end
         remaining -= seg
     end

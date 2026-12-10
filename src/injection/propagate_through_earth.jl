@@ -16,12 +16,12 @@ Vocabulary used throughout injection:
     `force_interaction_vertex` places the vertex.
 
 Coordinate spine: geometric distance along the actual backward-traced ray,
-measured from the true END (`first(intersections)`, the detector-side point).
-The neutrino's column depth uses the PREM density per Earth shell
-(`compute_density_prem`) in rock and the nominal density in air; the charged
-lepton's transport comes from `_run_proposal_segments` (PREM shell density in
-rock, nominal density in air). END is computed once by the caller and threaded
-to every function so all stopping/vertex logic references the same point.
+measured from the true END (`first(intersections)`, the detector-side point),
+and the column depth over it, `_ColumnDepthProfile`. The profile, the forced
+vertex and the charged leptons' transport take their media from
+[`segment_media`](@ref). END and the profile are built once per event by the
+caller and threaded to every function, so all stopping and vertex logic
+references the same point and the same column depth.
 """
 
 # Needed at load time: `TR.Particle` appears in a method signature below, and
@@ -85,60 +85,21 @@ _tau_box(tau::ParticleType, E) = particle_vacuum_range(tau, E, TAU_BOX_SURVIVAL)
 _muon_box(mu::ParticleType, E) = uconvert(u"g/cm^2", particle_rock_range(mu, E))
 
 """
-    _lepton_box_length(lepton::Particle) -> Quantity{length}
+    _lepton_box_length(lepton::Particle, prof) -> Quantity{length}
 
-The box of a τ or muon as a length back from END: the τ box, or the μ box at
-`ROCK_DENSITY`. Errors for other particles.
+The box of a τ or muon as a length back from END: the τ box, or the μ box (a
+column depth) where the profile `prof` reaches it. Errors for other particles.
 """
-function _lepton_box_length(lepton::Particle)
+function _lepton_box_length(lepton::Particle, prof)
     a = abs(Int(lepton.pdg))
     a == 15 && return _tau_box(lepton.pdg, lepton.energy)
-    a == 13 && return uconvert(u"m", _muon_box(lepton.pdg, lepton.energy) / ROCK_DENSITY)
+    a == 13 && return _e_of_Xcd(prof, _muon_box(lepton.pdg, lepton.energy))
     error("_lepton_box_length: no box for $(lepton.pdg); expected a τ or a muon")
 end
 
 # =============================================================================
-# Column-depth profile along the ray (neutrino attenuation, PREM densities)
+# Column-depth profile along the ray
 # =============================================================================
-
-"""
-    _tr_earth_frame(earth, prem) -> (center, R_m)
-
-Center of the geometry's spheres `prem` and the radius of TauRunner's Earth `earth`
-in meters, by which a radius is divided before TauRunner evaluates its density
-there. Errors unless the outer sphere of `prem` is TauRunner's outer surface, so
-that both describe the same Earth.
-"""
-function _tr_earth_frame(earth, prem)
-    R = TR.radius(earth) / TR.units.meter * u"m"
-    outer = maximum(s.radius for s in prem)
-    abs(outer - R) <= 1.0u"m" || error(
-        "The geometry's outer sphere is at $(uconvert(u"km", outer)), TauRunner's Earth at " *
-        "$(uconvert(u"km", R)): rebuild the geometry with PREM radii up to 6371 km.")
-    return prem[1].center, ustrip(u"m", R)
-end
-
-"""
-    compute_density_prem(intersections, earth, prem) -> Vector{density}
-
-Per-segment PREM density (g/cm³) along the intersection list. Segment `k`
-(between `intersections[k-1]` and `intersections[k]`, k ≥ 2) gets the PREM
-density evaluated at its midpoint radius via TauRunner's `get_density`. Element
-1 is a zero placeholder (the detector-point-to-END stub carries no medium).
-"""
-function compute_density_prem(intersections, earth, prem)
-    center, R_earth_m = _tr_earth_frame(earth, prem)
-    N = length(intersections)
-    ρ = Vector{typeof(1.0u"g/cm^3")}(undef, N)
-    ρ[1] = 0.0u"g/cm^3"
-    for k in 2:N
-        mid = 0.5 .* (intersections[k-1].point.point .+ intersections[k].point.point)
-        r_phys_m = ustrip(u"m", norm(mid - center.point))
-        r_norm = clamp(r_phys_m / R_earth_m, 0.0, 1.0)
-        ρ[k] = (TR.get_density(earth, r_norm) / TR.units.DENSITY_CONV) * u"g/cm^3"
-    end
-    return ρ
-end
 
 """
     _ColumnDepthProfile
@@ -146,7 +107,8 @@ end
 Piecewise-linear column-depth vs geometric-distance profile along the ray,
 both measured from END (`intersections[1]`). `e_bkpt[k]` is the geometric
 distance from END to `intersections[k]`; `Xcd[k]` the column depth from END to
-`intersections[k]`; `ρ[k]` the density of the segment ending at `intersections[k]`.
+`intersections[k]`; `ρ[k]` the density of the segment ending at `intersections[k]`
+(`ρ[1] = 0`: nothing lies between END and itself).
 """
 struct _ColumnDepthProfile
     e_bkpt::Vector{typeof(1.0u"m")}
@@ -156,18 +118,16 @@ struct _ColumnDepthProfile
     Xcd_total::typeof(1.0u"g/cm^2")
 end
 
-function _build_column_depth_profile(intersections, earth, prem, revd)
+"""
+    _build_column_depth_profile(intersections, prem, revd; earth = _tr_earth[]) -> _ColumnDepthProfile
+
+The column-depth profile of the backward-traced ray `revd` through
+`intersections`, from END outward, with the densities of [`segment_media`](@ref).
+"""
+function _build_column_depth_profile(intersections, prem, revd; earth = _tr_earth[])
     N = length(intersections)
-    ρ = compute_density_prem(intersections, earth, prem)
-    # PREM has no air: segments that `compute_density` reads as air (a valley
-    # between two ridges crossed by the ray) get the air density, as in
-    # `_run_proposal_segments` for the charged lepton.
-    rock_or_air = compute_density(intersections, revd)
-    for k in 2:N
-        if rock_or_air[k] == AIR_DENSITY
-            ρ[k] = AIR_DENSITY
-        end
-    end
+    ρ = [m.density for m in segment_media(first(intersections).point, intersections, revd, prem; earth)]
+    ρ[1] = 0.0u"g/cm^3"
     end_dist = intersections[1].distance
     e_bkpt = [uconvert(u"m", intersections[k].distance - end_dist) for k in 1:N]
     Xcd = Vector{typeof(1.0u"g/cm^2")}(undef, N)
@@ -186,6 +146,12 @@ function _e_of_Xcd(prof::_ColumnDepthProfile, Xrem)
     Xrem >= prof.Xcd_total && return prof.L_track
     k = searchsortedfirst(prof.Xcd, Xrem)          # first k with Xcd[k] >= Xrem
     return prof.e_bkpt[k-1] + uconvert(u"m", (Xrem - prof.Xcd[k-1]) / prof.ρ[k])
+end
+
+"Density of the profile's segment at geometric distance `e` from END."
+function _density_at(prof::_ColumnDepthProfile, e)
+    k = clamp(searchsortedfirst(prof.e_bkpt, e), 2, length(prof.e_bkpt))
+    return prof.ρ[k]
 end
 
 "Column depth from END corresponding to geometric distance `e` (from END)."
@@ -327,7 +293,7 @@ function _neutrino_macrostep(p::Particle{T}, prof, end_point, revd, trxs, rng) w
 end
 
 """
-    _charged_macrostep(p, end_point, prem, bvh, rng) -> (final, pushes)
+    _charged_macrostep(p, prof, end_point, prem, bvh, rng) -> (final, pushes)
 
 Advance a charged lepton toward its box via bounded PROPOSAL transport. The box
 edge is [`_lepton_box_length`](@ref) back from END. Exit if already in the box (the lepton is a final state); else propagate
@@ -337,9 +303,9 @@ route, a tau spawns its regenerated ν_τ (polarized decay, drawn with `rng`: se
 final state). `:no_medium` and `:exited` are culls; the latter is counted in
 [`propagation_anomalies`](@ref).
 """
-function _charged_macrostep(p::Particle{T}, end_point, prem, bvh, rng) where {T}
+function _charged_macrostep(p::Particle{T}, prof, end_point, prem, bvh, rng) where {T}
     abspdg = abs(Int(p.pdg))
-    box = _lepton_box_length(p)
+    box = _lepton_box_length(p, prof)
 
     e_p = _dist_from_end(end_point, p.position)
     e_p <= box && return (final = p, pushes = Particle{T}[])   # already in its box
@@ -397,7 +363,7 @@ function _seed_event_rng(seed)
 end
 
 """
-    propagate_through_the_earth!(particle, intersections, end_point, prem, bvh, rng) -> Vector{Particle}
+    propagate_through_the_earth!(particle, prof, end_point, prem, bvh, rng) -> Vector{Particle}
 
 Propagate an injected neutrino from the Earth-entry point through the Earth to
 the detector-side box near `end_point`, returning the final states that reached
@@ -414,23 +380,21 @@ explicit work stack: neutrino CC spawns a lepton, tau decay spawns a ν_τ
 (regeneration). The stack supports future multi-product interactions (hadronic
 showers, Glashow) that would return multiple final states.
 
+`prof` is the column-depth profile of the track ([`_build_column_depth_profile`](@ref)).
 Every draw is made with `rng`, and PROPOSAL's with its own RNG: seed both with
 [`_seed_event_rng`](@ref) for a reproducible chain.
 """
 function propagate_through_the_earth!(
     particle::Particle{T},
-    intersections,
+    prof::_ColumnDepthProfile,
     end_point,
     prem,
     bvh::BVHTree{T},
     rng::AbstractRNG,
 ) where {T<:Real}
 
-    earth = _tr_earth[]
     trxs = _tr_xs[]
-
     revd = reverse(particle.direction)
-    prof = _build_column_depth_profile(intersections, earth, prem, revd)
 
     stack = Particle{T}[particle]
     finals = Particle{T}[]
@@ -447,7 +411,7 @@ function propagate_through_the_earth!(
         p = pop!(stack)
         result = _is_neutrino(p.pdg) ?
             _neutrino_macrostep(p, prof, end_point, revd, trxs, rng) :
-            _charged_macrostep(p, end_point, prem, bvh, rng)
+            _charged_macrostep(p, prof, end_point, prem, bvh, rng)
 
         result.final !== nothing && push!(finals, result.final)
         append!(stack, result.pushes)

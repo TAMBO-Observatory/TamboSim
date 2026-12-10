@@ -178,8 +178,9 @@ function run_injection_regression_tests()
         @test isapprox(r1.mean_log_e, 7.239, atol=0.05)
         @test isapprox(r1.frac_successful, 0.418, atol=0.02)
         # Decimated mesh has gaps, so more taus exit in air than with the full mesh:
-        # almost all of these are forced vertices in segments compute_density reads
-        # as rock. Seeds 925–934: mean 0.098, seed-to-seed sd 0.0065; the window is ~3 sd.
+        # almost all of these are forced vertices in stretches the injection trace
+        # reads as rock. Seeds 925–934: mean 0.098, seed-to-seed sd 0.0065; the
+        # window is ~3 sd.
         @test isapprox(r1.frac_in_air, 0.098, atol=0.02)
     end
 

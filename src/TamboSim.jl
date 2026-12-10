@@ -65,6 +65,7 @@ using LinearAlgebra
 using Parquet2
 using PrecompileTools
 using Printf: @sprintf
+import QuadGK
 using ProgressMeter
 using Random
 using Rotations

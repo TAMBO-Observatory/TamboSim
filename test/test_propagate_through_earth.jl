@@ -75,8 +75,7 @@ recording every macro-step as `(input, result)`. The finals must match the
 driver's; the steps let a test check each macro-step's contract on a real chain.
 """
 function _replay_chain(particle, ixs, end_point, prem, bvh, seed)
-    rng = Random.MersenneTwister(seed)
-    PP.set_random_seed(Int32(mod(seed, typemax(Int32))))
+    rng = TamboSim._seed_event_rng(seed)
     revd = reverse(particle.direction)
     prof = _build_column_depth_profile(ixs, TamboSim._tr_earth[], prem, revd)
     stack = [particle]
@@ -183,8 +182,8 @@ function _run_chains(nu, ixs, prem, bvh, seeds)
     violations = String[]
     all_finals = Vector{typeof(nu)}[]
     for seed in seeds
-        finals = propagate_through_the_earth!(nu, ixs, end_point, prem, bvh, seed)
-        again = propagate_through_the_earth!(nu, ixs, end_point, prem, bvh, seed)
+        finals = propagate_through_the_earth!(nu, ixs, end_point, prem, bvh, TamboSim._seed_event_rng(seed))
+        again = propagate_through_the_earth!(nu, ixs, end_point, prem, bvh, TamboSim._seed_event_rng(seed))
         replayed, steps, prof = _replay_chain(nu, ixs, end_point, prem, bvh, seed)
         push!(all_finals, finals)
         (length(again) == length(finals) && all(_same_particle.(again, finals))) ||
@@ -242,18 +241,18 @@ function run_propagate_through_earth_tests()
     end
 
     @testset "Forced vertex: uniform, or attenuated across the box" begin
-        Random.seed!(7)
+        rng = Random.MersenneTwister(7)
         X = 1e6u"g/cm^2"
         x = ustrip(u"g/cm^2", X)
         # infinite attenuation depth: uniform in [0, X]
-        u = [ustrip(u"g/cm^2", _vertex_column_depth(X, Inf * u"g/cm^2")) for _ in 1:20_000]
+        u = [ustrip(u"g/cm^2", _vertex_column_depth(X, Inf * u"g/cm^2", rng)) for _ in 1:20_000]
         @test all(0 .<= u .<= x)
         @test sum(u) / length(u) ≈ x / 2 rtol=0.02
         # finite: the depth s = X − (column depth from END) into the box, counted from its
         # far end where the neutrino enters, follows exp(−s/λ) truncated to [0, X]
         for λ in (2e6u"g/cm^2", 5e5u"g/cm^2")
             l = ustrip(u"g/cm^2", λ)
-            s = [x - ustrip(u"g/cm^2", _vertex_column_depth(X, λ)) for _ in 1:20_000]
+            s = [x - ustrip(u"g/cm^2", _vertex_column_depth(X, λ, rng)) for _ in 1:20_000]
             @test all(0 .<= s .<= x)
             @test sum(s) / length(s) ≈ l - x * exp(-x / l) / (-expm1(-x / l)) rtol=0.02
         end
@@ -422,6 +421,7 @@ function run_propagate_through_earth_tests()
         TR = TamboSim.TR
         trxs = TamboSim._tr_xs[]
         zs = TR.Particles.NEUTRINO_DIFF_ENERGY_FRACTIONS
+        rng = Random.MersenneTwister(17)
         for E in (1e6u"GeV", 1e8u"GeV"), pdg in (16, -16)
             nu = Particle(ParticleType(pdg), E, entry.position, entry.direction)
             Ein = ustrip(u"eV", E)
@@ -431,7 +431,7 @@ function run_propagate_through_earth_tests()
             λtot = TR.get_total_interaction_depth(tr_nu)
             @test _total_cross_section(nu) ≈ TR.Particles.ISOSCALAR_MASS / λtot / TR.units.cm^2 * u"cm^2" rtol=1e-10
 
-            sigma, eout, dsigma = _cc_interaction(nu)
+            sigma, eout, dsigma = _cc_interaction(nu, rng)
             @test sigma ≈ TR.Particles.ISOSCALAR_MASS / λcc / TR.units.cm^2 * u"cm^2" rtol=1e-10
             @test 0.0u"GeV" < eout < E
             # dsigma is dσ/dz at the drawn z. Summed over TauRunner's z grid, dσ/dz gives
@@ -446,7 +446,7 @@ function run_propagate_through_earth_tests()
             w = dσdz.(zs)
             zmean = sum(zs .* w) / sum(w)
             zsd = sqrt(sum((zs .- zmean) .^ 2 .* w) / sum(w))
-            draws = [_lepton_energy_fraction(Ein, ustrip(u"eV", _cc_interaction(nu)[2])) for _ in 1:2000]
+            draws = [_lepton_energy_fraction(Ein, ustrip(u"eV", _cc_interaction(nu, rng)[2])) for _ in 1:2000]
             @test abs(sum(draws) / length(draws) - zmean) < 5 * zsd / sqrt(length(draws))
         end
     end
@@ -609,7 +609,7 @@ function run_propagate_through_earth_tests()
         # In the loop, a near-rest τ ends its chain, and is counted.
         reset_propagation_anomalies!()
         r = _charged_macrostep(Particle(ParticleType(15), 1.78u"GeV", 10.0u"km" * revd + END, d_mid),
-                               END, prem, bvh)
+                               END, prem, bvh, Random.MersenneTwister(1))
         @test r.final === nothing && isempty(r.pushes)
         @test get(propagation_anomalies(), :lepton_at_rest, 0) == 1
 
@@ -645,8 +645,8 @@ function run_propagate_through_earth_tests()
         box_out = particle_vacuum_range(ParticleType(15), eout)        # the τ box at E_out, forced before
         @test box_out < stop_e
 
-        Random.seed!(11)
-        forced = [force_interaction_vertex(nu, ixs_mid, cs, d_mid; eout, sigma_tot = 1e-40u"cm^2")
+        rng = Random.MersenneTwister(11)
+        forced = [force_interaction_vertex(nu, ixs_mid, cs, d_mid, rng; eout, sigma_tot = 1e-40u"cm^2")
                   for _ in 1:2000]
         ds = [_dist_from_end(END, f[1].position) for f in forced]
         @test all(0.0u"m" .<= ds .<= stop_e + 1e-6u"m")
@@ -659,7 +659,7 @@ function run_propagate_through_earth_tests()
         @test forced[1][2] ≈ _Xcd_of_e(prof, stop_e) rtol = 0.05
 
         @test_throws ErrorException force_interaction_vertex(Particle(ParticleType(16), E, END, d_mid),
-                                                             ixs_mid, cs, d_mid; eout,
+                                                             ixs_mid, cs, d_mid, rng; eout,
                                                              sigma_tot = 1e-40u"cm^2")
 
         # At 1 EeV the stop is the λ/100 cap, far inside the τ box, and the forcing
@@ -671,7 +671,7 @@ function run_propagate_through_earth_tests()
         stop9 = _e_of_Xcd(prof, X9)
         @test stop9 < particle_vacuum_range(ParticleType(15), 0.5 * E9) / 10
         nu9 = Particle(ParticleType(16), E9, stop9 * revd + END, d_mid)
-        forced9 = [force_interaction_vertex(nu9, ixs_mid, cs, d_mid; eout = 0.5 * E9,
+        forced9 = [force_interaction_vertex(nu9, ixs_mid, cs, d_mid, rng; eout = 0.5 * E9,
                                             sigma_tot = 1e-40u"cm^2") for _ in 1:500]
         @test all(f -> _dist_from_end(END, f[1].position) <= stop9 + 1e-6u"m", forced9)
         @test forced9[1][2] ≈ X9 rtol = 0.05
@@ -688,7 +688,7 @@ function run_propagate_through_earth_tests()
         box = _lepton_box_length(at(15, 1e8u"GeV", 0.0u"m"))
         tau = at(15, 1e8u"GeV", box + 50.0u"m")
         PP.set_random_seed(Int32(1))
-        r = _charged_macrostep(tau, END, prem, bvh)
+        r = _charged_macrostep(tau, END, prem, bvh, Random.MersenneTwister(1))
         @test r.final !== nothing
         @test isempty(r.pushes)
         @test r.final.pdg == tau.pdg
@@ -697,7 +697,7 @@ function run_propagate_through_earth_tests()
 
         # Inside its box it is a final state as it stands.
         inside = at(15, 1e8u"GeV", box - 50.0u"m")
-        r = _charged_macrostep(inside, END, prem, bvh)
+        r = _charged_macrostep(inside, END, prem, bvh, Random.MersenneTwister(1))
         @test r.final === inside
         @test isempty(r.pushes)
 
@@ -706,7 +706,7 @@ function run_propagate_through_earth_tests()
         box = _lepton_box_length(at(15, 1e6u"GeV", 0.0u"m"))
         tau = at(15, 1e6u"GeV", box + 5.0u"km")
         PP.set_random_seed(Int32(1))
-        r = _charged_macrostep(tau, END, prem, bvh)
+        r = _charged_macrostep(tau, END, prem, bvh, Random.MersenneTwister(1))
         @test r.final === nothing
         @test length(r.pushes) == 1
         @test r.pushes[1].pdg == ParticleType(16)
@@ -717,7 +717,7 @@ function run_propagate_through_earth_tests()
         box = _lepton_box_length(at(13, 1e6u"GeV", 0.0u"m"))
         mu = at(13, 1e6u"GeV", box + 50.0u"m")
         PP.set_random_seed(Int32(1))
-        r = _charged_macrostep(mu, END, prem, bvh)
+        r = _charged_macrostep(mu, END, prem, bvh, Random.MersenneTwister(1))
         @test r.final !== nothing
         @test r.final.pdg == mu.pdg
         @test dist(r.final) ≈ box atol=1e-3u"m"
@@ -726,7 +726,7 @@ function run_propagate_through_earth_tests()
         box = _lepton_box_length(at(13, 10.0u"GeV", 0.0u"m"))
         mu = at(13, 10.0u"GeV", box + 5.0u"km")
         PP.set_random_seed(Int32(1))
-        r = _charged_macrostep(mu, END, prem, bvh)
+        r = _charged_macrostep(mu, END, prem, bvh, Random.MersenneTwister(1))
         @test r.final === nothing
         @test isempty(r.pushes)
     end

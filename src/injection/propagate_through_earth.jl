@@ -311,7 +311,7 @@ function _neutrino_macrostep(p::Particle{T}, prof, end_point, revd, trxs, rng) w
 end
 
 """
-    _charged_macrostep(p, end_point, prem, bvh, rng = Random.default_rng()) -> (final, pushes)
+    _charged_macrostep(p, end_point, prem, bvh, rng) -> (final, pushes)
 
 Advance a charged lepton toward its box via bounded PROPOSAL transport. The box
 edge is [`_lepton_box_length`](@ref) back from END. Exit if already in the box (the lepton is a final state); else propagate
@@ -321,7 +321,7 @@ route, a tau spawns its regenerated ν_τ (polarized decay, drawn with `rng`: se
 final state). `:no_medium` and `:exited` are culls; the latter is counted in
 [`propagation_anomalies`](@ref).
 """
-function _charged_macrostep(p::Particle{T}, end_point, prem, bvh, rng = Random.default_rng()) where {T}
+function _charged_macrostep(p::Particle{T}, end_point, prem, bvh, rng) where {T}
     abspdg = abs(Int(p.pdg))
     box = _lepton_box_length(p)
 
@@ -368,7 +368,20 @@ end
 # =============================================================================
 
 """
-    propagate_through_the_earth!(particle, intersections, end_point, prem, bvh, seed=nothing) -> Vector{Particle}
+    _seed_event_rng(seed) -> MersenneTwister
+
+The random state of one injected event's propagation and forced interaction: a
+`MersenneTwister(seed)` for every draw made on the Julia side, returned, and
+PROPOSAL's RNG, a process-global singleton, seeded from the same `seed`.
+Injection is single-threaded; if that changes, PROPOSAL's calls need a lock.
+"""
+function _seed_event_rng(seed)
+    PP.set_random_seed(Int32(mod(seed, typemax(Int32))))
+    return Random.MersenneTwister(seed)
+end
+
+"""
+    propagate_through_the_earth!(particle, intersections, end_point, prem, bvh, rng) -> Vector{Particle}
 
 Propagate an injected neutrino from the Earth-entry point through the Earth to
 the detector-side box near `end_point`, returning the final states that reached
@@ -384,6 +397,9 @@ TauRunner cross-section/interaction primitives for neutrino stepping and PROPOSA
 explicit work stack: neutrino CC spawns a lepton, tau decay spawns a ν_τ
 (regeneration). The stack supports future multi-product interactions (hadronic
 showers, Glashow) that would return multiple final states.
+
+Every draw is made with `rng`, and PROPOSAL's with its own RNG: seed both with
+[`_seed_event_rng`](@ref) for a reproducible chain.
 """
 function propagate_through_the_earth!(
     particle::Particle{T},
@@ -391,15 +407,11 @@ function propagate_through_the_earth!(
     end_point,
     prem,
     bvh::BVHTree{T},
-    seed = nothing,
+    rng::AbstractRNG,
 ) where {T<:Real}
 
     earth = _tr_earth[]
     trxs = _tr_xs[]
-    rng = isnothing(seed) ? Random.default_rng() : Random.MersenneTwister(seed)
-    # PROPOSAL's RNG is a process-global singleton; seed it here. Injection is
-    # single-threaded — if that changes, these charged-lepton calls need a lock.
-    PP.set_random_seed(isnothing(seed) ? rand(Int32) : Int32(mod(seed, typemax(Int32))))
 
     revd = reverse(particle.direction)
     prof = _build_column_depth_profile(intersections, earth, prem, revd)

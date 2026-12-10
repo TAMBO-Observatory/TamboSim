@@ -160,11 +160,12 @@ function validate_earth_trajectory(
 end
 
 """
-    force_interaction_vertex(close_state, intersections, cs, d; eout, sigma_tot)
+    force_interaction_vertex(close_state, intersections, cs, d, rng; eout, sigma_tot)
         -> (final_state, cd, density)
 
-Places the forced charged-current vertex of the neutrino `close_state` and
-returns the outgoing charged lepton `final_state`, with energy `eout`, there.
+Places the forced charged-current vertex of the neutrino `close_state`, drawn
+with `rng`, and returns the outgoing charged lepton `final_state`, with energy
+`eout`, there.
 The vertex is placed as the neutrino, with CC + NC cross section `sigma_tot`, is
 absorbed across the forced region, more often near its far end; `sigma_tot = 0`
 places it uniformly in column depth.
@@ -182,7 +183,8 @@ function force_interaction_vertex(
     close_state::Particle,
     intersections,
     cs::CoordinateSystem,
-    d::Direction{T};
+    d::Direction{T},
+    rng::AbstractRNG;
     eout,
     sigma_tot,
 ) where {T<:Real}
@@ -194,7 +196,7 @@ function force_interaction_vertex(
     forced_length = _dist_from_end(first(intersections).point, close_state.position)
     forced_length > 0.0u"m" ||
         error("force_interaction_vertex: the neutrino stopped at END; nothing left to force over")
-    distance, cd, density = find_vertex_distance_by_distance(revd, forced_length, intersections;
+    distance, cd, density = find_vertex_distance_by_distance(revd, forced_length, intersections, rng;
                                                               attenuation_depth = λ)
 
     pout = Coordinate(first(intersections).point.point + revd.point * distance, cs)
@@ -204,21 +206,21 @@ function force_interaction_vertex(
 end
 
 """
-    _cc_interaction(close_state, trxs = _tr_xs[]) -> (sigma, eout, dsigma)
+    _cc_interaction(close_state, rng, trxs = _tr_xs[]) -> (sigma, eout, dsigma)
 
 Charged-current cross section `sigma` of `close_state`, an outgoing-lepton
-energy `eout` drawn from its differential cross section, and that differential
+energy `eout` drawn with `rng` from its differential cross section, and that differential
 cross section `dsigma`, dσ/dz at the drawn lepton energy fraction z
 ([`_lepton_energy_fraction`](@ref)). All three come from TauRunner's cross
 sections, the ones `propagate_through_the_earth!` moves the neutrino with, so
 the forced interaction and the natural ones share one cross section.
 """
-function _cc_interaction(close_state::Particle, trxs = _tr_xs[])
+function _cc_interaction(close_state::Particle, rng::AbstractRNG, trxs = _tr_xs[])
     E = ustrip(u"eV", close_state.energy)
     tr_p = TR.Particle(TR.ParticleType(Int(close_state.pdg)), E, 0.0, trxs)
     nutype = _nutype(close_state.pdg)
     sigma = _tr_area(TR.total_cross_section(trxs, E, nutype, :CC))
-    TR.interact!(tr_p, :CC)
+    TR.interact!(tr_p, :CC; rng)
     z = _lepton_energy_fraction(E, tr_p.energy)
     # TauRunner's differential_cross_section is per unit lepton energy, dσ/dE_out;
     # times E it is dσ/dz.
@@ -304,10 +306,14 @@ function _inject_neutrino_event_impl(
     # force_interaction_vertex independently reads as `first(intersections)`.
     end_point = first(intersections).point
 
+    # Everything from here on is drawn from the event's own random state, so the
+    # event replays from its sampled trajectory, energy and `tr_seed` alone.
+    tr_seed = something(tr_seed, rand(UInt32))
+    rng = _seed_event_rng(tr_seed)
+
     local close_state, final_state, point
     try
-        # Propagate through Earth
-        finals = propagate_through_the_earth!(initial_state, intersections, end_point, prem, bvh, tr_seed)
+        finals = propagate_through_the_earth!(initial_state, intersections, end_point, prem, bvh, rng)
 
         # NeutrinoInjection carries a single injection_final_state.
         length(finals) > 1 &&
@@ -339,10 +345,10 @@ function _inject_neutrino_event_impl(
         # reads END as first(intersections).point, the end point the through-Earth
         # step used. The CC cross section and the lepton energy come from the cross
         # sections the through-Earth step used.
-        sigma, eout, dsigma = _cc_interaction(close_state)
+        sigma, eout, dsigma = _cc_interaction(close_state, rng)
         sigma_tot = _total_cross_section(close_state)
         final_state, cd, density = force_interaction_vertex(
-            close_state, intersections, cs, d; eout, sigma_tot
+            close_state, intersections, cs, d, rng; eout, sigma_tot
         )
 
         point = ForcedNeutrinoInteractionPoint(
@@ -405,7 +411,9 @@ This function performs several steps:
 - `detector_bvh::Union{BVHTree{T}, Nothing}`: Optional pre-computed BVH for detector triangles. If `nothing`, built from `detector_triangles`.
 - `detector_areas::Union{Vector{Quantity{T,ldim^2,typeof(u"m^2")}}, Nothing}`: Optional pre-computed detector areas. If `nothing`, computed from `detector_triangles`.
 - `epsilon`: A small offset distance to avoid self-intersections when casting rays (default: 1e-6 m).
-- `tr_seed`: Seed of the event's through-Earth propagation.
+- `tr_seed`: Seed of the event's through-Earth propagation and forced
+  interaction (see [`_seed_event_rng`](@ref)); drawn from the global RNG if
+  `nothing`. Direction, detector point and energy come from the global RNG.
 
 # Returns
 - `Tuple{Particle, Particle, Particle, Union{PhaseSpacePoint, Nothing}}`:

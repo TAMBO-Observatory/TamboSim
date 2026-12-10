@@ -2,30 +2,30 @@ const AIR_DENSITY = 1.205e-3 * u"g"/u"cm"^3
 const ROCK_DENSITY = 2.65 * u"g"/u"cm"^3
 
 """
-    _vertex_column_depth(X, λ) -> Quantity{g/cm^2}
+    _vertex_column_depth(X, λ, rng) -> Quantity{g/cm^2}
 
 Column depth from END of a forced vertex in a box of column depth `X`. With an
 infinite attenuation depth `λ`, uniform in [0, X]. Otherwise as in nature: the
 neutrino enters the box at its far end and is absorbed as it crosses it, so the
 vertex lies at depth s into the box with density ∝ exp(−s/λ) on [0, X].
 """
-function _vertex_column_depth(X, λ)
+function _vertex_column_depth(X, λ, rng)
     x = ustrip(u"g/cm^2", X)
-    isinf(λ) && return rand(Uniform(0, x)) * u"g/cm^2"
+    isinf(λ) && return rand(rng, Uniform(0, x)) * u"g/cm^2"
     l = ustrip(u"g/cm^2", λ)
-    s = -l * log1p(rand() * expm1(-x / l))
+    s = -l * log1p(rand(rng) * expm1(-x / l))
     return clamp(x - s, 0.0, x) * u"g/cm^2"
 end
 
 """
-    find_vertex_distance_by_distance(direction, distance, intersections;
+    find_vertex_distance_by_distance(direction, distance, intersections, rng;
                                      attenuation_depth = Inf * u"g/cm^2")
         -> (vertex_distance, region_column_depth, vertex_density)
 
 Draws an interaction vertex in the region from END (`first(intersections)`) out to
 `distance` along `direction`, with the segment densities of `compute_density`.
 
-The vertex is drawn in column depth: uniformly over the region, or, with a finite
+The vertex is drawn in column depth, with `rng`: uniformly over the region, or, with a finite
 `attenuation_depth` (g/cm²), as the neutrino is absorbed while crossing the region
 from its far end (see `_vertex_column_depth`).
 
@@ -37,7 +37,8 @@ from its far end (see `_vertex_column_depth`).
 function find_vertex_distance_by_distance(
     direction::Direction{T},
     distance::Quantity{T},
-    intersections::I;
+    intersections::I,
+    rng;
     attenuation_depth = Inf * u"g/cm^2"
 ) where {T<:Real, I<:AbstractVector{Intersection{T}}}
 
@@ -55,7 +56,7 @@ function find_vertex_distance_by_distance(
         d += dist
     end
 
-    target_column_depth = _vertex_column_depth(cd, attenuation_depth)
+    target_column_depth = _vertex_column_depth(cd, attenuation_depth, rng)
     accrued_cd = 0.0u"g/cm^2"
     accrued_d = 0u"m"
     for (dist, dens) in zip(distances, densities)

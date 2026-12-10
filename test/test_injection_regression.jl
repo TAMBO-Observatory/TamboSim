@@ -137,6 +137,22 @@ function run_injection_regression_tests()
         @test istate2.energy == istate.energy
         @test fstate2.energy == fstate.energy
 
+        # The event's propagation and forced interaction draw only from its own random
+        # state (tr_seed), never from the global RNG: whatever tr_seed is, the global
+        # RNG is left where the event's direction, detector point and energy left it.
+        Random.seed!(3)
+        _, _, fa, _ = inject_neutrino_event(
+            16, prem, bvh, cs, detector_region, as, pl, detector_props; tr_seed=tr_seed
+        )
+        after_a = rand()
+        Random.seed!(3)
+        _, _, fb, _ = inject_neutrino_event(
+            16, prem, bvh, cs, detector_region, as, pl, detector_props; tr_seed=tr_seed + UInt32(1)
+        )
+        after_b = rand()
+        @test after_a == after_b
+        @test fa.energy == fstate.energy && fb.energy != fa.energy
+
         losses2, cont_e2, secs2, prop_final2 = proposal_propagate(fstate2, prem, bvh, proposal_seed)
         @test prop_final2.energy == prop_final.energy
         @test length(secs2) == length(secs)

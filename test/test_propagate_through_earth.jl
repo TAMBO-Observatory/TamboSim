@@ -21,7 +21,8 @@ import TamboSim: _ColumnDepthProfile, _e_of_Xcd, _Xcd_of_e, _neutrino_stop, part
               _build_column_depth_profile, compute_density_prem, AIR_DENSITY,
               propagation_anomalies, reset_propagation_anomalies!,
               precompute_detector_properties, inject_neutrino_event,
-              init_proposal, ParticleType, _cc_interaction, _vertex_column_depth,
+              init_proposal, ParticleType, _cc_interaction, _total_cross_section,
+              _lepton_energy_fraction, _vertex_column_depth,
               compute_density_prem, _build_column_depth_profile, _dist_from_end,
               propagate_through_the_earth!, _neutrino_macrostep, _charged_macrostep,
               _lepton_box_length, compute_density,
@@ -420,14 +421,45 @@ function run_propagate_through_earth_tests()
     @testset "The forced interaction uses the propagation's cross sections" begin
         TR = TamboSim.TR
         trxs = TamboSim._tr_xs[]
+        zs = TR.Particles.NEUTRINO_DIFF_ENERGY_FRACTIONS
         for E in (1e6u"GeV", 1e8u"GeV"), pdg in (16, -16)
             nu = Particle(ParticleType(pdg), E, entry.position, entry.direction)
+            Ein = ustrip(u"eV", E)
+            tr_nu = TR.Particle(TR.ParticleType(pdg), Ein, 0.0, trxs)
+            # the CC and total interaction depths the through-Earth step samples its steps from
+            λcc = TR.get_interaction_depth(tr_nu, :CC)
+            λtot = TR.get_total_interaction_depth(tr_nu)
+            @test _total_cross_section(nu) ≈ TR.Particles.ISOSCALAR_MASS / λtot / TR.units.cm^2 * u"cm^2" rtol=1e-10
+
             sigma, eout, dsigma = _cc_interaction(nu)
-            # the CC interaction depth the through-Earth step samples its steps from
-            λcc = TR.get_interaction_depth(TR.Particle(TR.ParticleType(pdg), ustrip(u"eV", E), 0.0, trxs), :CC)
             @test sigma ≈ TR.Particles.ISOSCALAR_MASS / λcc / TR.units.cm^2 * u"cm^2" rtol=1e-10
             @test 0.0u"GeV" < eout < E
-            @test dsigma > 0.0u"cm^2"
+            # dsigma is dσ/dz at the drawn z. Summed over TauRunner's z grid, dσ/dz gives
+            # back σ_CC to the table's accuracy (1–2% at these energies).
+            z = _lepton_energy_fraction(Ein, ustrip(u"eV", eout))
+            @test any(zi -> isapprox(zi, z; atol=1e-9), zs)
+            dσdz(zi) = TamboSim._tr_area(Ein * TR.differential_cross_section(trxs, Ein, zi, TamboSim._nutype(pdg), :CC))
+            @test dsigma ≈ dσdz(z) rtol=1e-12
+            @test sum(dσdz, zs) * step(range(0, 1, length=1000)) ≈ sigma rtol=0.05
+
+            # eout is drawn from dσ/dz: the mean of many draws is its mean z.
+            w = dσdz.(zs)
+            zmean = sum(zs .* w) / sum(w)
+            zsd = sqrt(sum((zs .- zmean) .^ 2 .* w) / sum(w))
+            draws = [_lepton_energy_fraction(Ein, ustrip(u"eV", _cc_interaction(nu)[2])) for _ in 1:2000]
+            @test abs(sum(draws) / length(draws) - zmean) < 5 * zsd / sqrt(length(draws))
+        end
+    end
+
+    @testset "The lepton energy fraction is read back from interact!" begin
+        # interact! sets E_out = z (E_in − EMIN) + EMIN, for z on its grid; reading z
+        # back from E_out lands on that grid.
+        TR = TamboSim.TR
+        for Ein in (1e14, 1e17), seed in 1:20
+            tr_nu = TR.Particle(TR.ParticleType(16), Ein, 0.0, TamboSim._tr_xs[])
+            TR.interact!(tr_nu, :CC; rng = Random.MersenneTwister(seed))
+            z = _lepton_energy_fraction(Ein, tr_nu.energy)
+            @test any(zi -> isapprox(zi, z; atol=1e-9), TR.Particles.NEUTRINO_DIFF_ENERGY_FRACTIONS)
         end
     end
 

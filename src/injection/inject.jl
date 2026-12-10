@@ -208,11 +208,10 @@ end
 
 Charged-current cross section `sigma` of `close_state`, an outgoing-lepton
 energy `eout` drawn from its differential cross section, and that differential
-cross section `dsigma` (dσ/dz at the drawn z = E_out/E_in), all from TauRunner's
-cross sections: the ones `propagate_through_the_earth!` uses to move the
-neutrino, so that the forced interaction and the natural ones share one cross
-section. The weight uses `dsigma` only through `dsigma / sigma`, the density
-`eout` was drawn from.
+cross section `dsigma`, dσ/dz at the drawn lepton energy fraction z
+([`_lepton_energy_fraction`](@ref)). All three come from TauRunner's cross
+sections, the ones `propagate_through_the_earth!` moves the neutrino with, so
+the forced interaction and the natural ones share one cross section.
 """
 function _cc_interaction(close_state::Particle, trxs = _tr_xs[])
     E = ustrip(u"eV", close_state.energy)
@@ -220,10 +219,21 @@ function _cc_interaction(close_state::Particle, trxs = _tr_xs[])
     nutype = _nutype(close_state.pdg)
     sigma = _tr_area(TR.total_cross_section(trxs, E, nutype, :CC))
     TR.interact!(tr_p, :CC)
-    z = (tr_p.energy - TR.Particles.EMIN) / (E - TR.Particles.EMIN)      # as interact! sets the energy
-    dsigma = _tr_area(TR.differential_cross_section(trxs, E, z, nutype, :CC))
+    z = _lepton_energy_fraction(E, tr_p.energy)
+    # TauRunner's differential_cross_section is per unit lepton energy, dσ/dE_out;
+    # times E it is dσ/dz.
+    dsigma = _tr_area(E * TR.differential_cross_section(trxs, E, z, nutype, :CC))
     return sigma, _tr_energy(tr_p.energy), dsigma
 end
+
+"""
+    _lepton_energy_fraction(E_in, E_out) -> z
+
+The fraction z = 1 − y of the neutrino energy `E_in` that TauRunner's `interact!`
+gave the outgoing lepton, read back from the energy `E_out` it set (both in eV).
+`interact!` draws z and sets E_out = z (E_in − EMIN) + EMIN.
+"""
+_lepton_energy_fraction(E_in, E_out) = (E_out - TR.Particles.EMIN) / (E_in - TR.Particles.EMIN)
 
 """
     _total_cross_section(nu, trxs = _tr_xs[]) -> Quantity{cm^2}

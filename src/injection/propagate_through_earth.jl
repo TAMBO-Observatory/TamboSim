@@ -18,6 +18,11 @@ to every function so all stopping/vertex logic references the same point.
 # this file is included before julia_interfaces/taurunner.jl (which also imports TR).
 import TauRunner as TR
 
+# TauRunner works in natural units (powers of eV); these bring its numbers into Unitful.
+_tr_column_depth(x) = x / (TR.units.gr / TR.units.cm^2) * u"g/cm^2"
+_tr_area(x) = x / TR.units.cm^2 * u"cm^2"
+_tr_energy(x) = x / TR.units.GeV * u"GeV"
+
 # =============================================================================
 # Anomaly accounting
 #
@@ -62,45 +67,50 @@ reset_propagation_anomalies!() = (empty!(_propagation_anomalies); nothing)
 # vertex covers the rest of the track from there.
 # =============================================================================
 
+"The charged lepton a neutrino of type `pdg` makes in a CC interaction."
+_charged_partner(pdg) = (p = Int(pdg); ParticleType(p > 0 ? p - 1 : p + 1))
+
+"""
+    TAU_BOX_SURVIVAL = 1e-3
+
+The τ box is the decay length within which all but this fraction of τ have decayed.
+"""
+const TAU_BOX_SURVIVAL = 1e-3
+
+"τ box of a τ (`tau`, ±15) of energy `E`: a length."
+_tau_box(tau::ParticleType, E) = particle_vacuum_range(tau, E, TAU_BOX_SURVIVAL)
+
+"μ box of a muon (`mu`, ±13) of energy `E`: its range in rock, a column depth."
+_muon_box(mu::ParticleType, E) = uconvert(u"g/cm^2", particle_rock_range(E, mu))
+
 """
     endcap_decay_length(particle::Particle) -> Quantity{length}
 
-Endcap box length for a decaying charged lepton: the vacuum decay range for
-0.1% survival, `particle_vacuum_range(pdg, energy, 1e-3)`. Returns a length.
-
-Defined for tau (PDG 15); errors otherwise.
+Endcap box length for a τ: its τ box ([`_tau_box`](@ref)). Errors for other particles.
 """
 function endcap_decay_length(particle::Particle)
     abs(Int(particle.pdg)) == 15 ||
         error("endcap_decay_length: expected tau (15), got $(particle.pdg)")
-    return particle_vacuum_range(particle.pdg, particle.energy, 1e-3)
+    return _tau_box(particle.pdg, particle.energy)
 end
 
 """
     endcap_column_depth(particle::Particle) -> Quantity{grammage}
 
-Endcap box length for a charged lepton that ranges out: its range in rock,
-`particle_rock_range(energy, pdg)`. Returns a column depth (g/cm²).
-
-Defined for muon (PDG 13); errors otherwise.
+Endcap box length for a muon: its μ box ([`_muon_box`](@ref)). Errors for other particles.
 """
 function endcap_column_depth(particle::Particle)
     abs(Int(particle.pdg)) == 13 ||
         error("endcap_column_depth: expected muon (13), got $(particle.pdg)")
-    return particle_rock_range(particle.energy, particle.pdg) |> u"g/cm^2"
+    return _muon_box(particle.pdg, particle.energy)
 end
 
 """
     endcap_column_depth(tr_particle::TR.Particle) -> Quantity{grammage}
 
-Endcap box length for a neutrino: 1/1000 of the interaction mean free path,
-`get_total_interaction_depth(tr_particle) / 1000`, converted from TauRunner's
-natural units to a column depth (g/cm²).
+Endcap box length for a neutrino: 1/1000 of its interaction length.
 """
-function endcap_column_depth(tr_particle::TR.Particle)
-    mfp_over_1000 = TR.get_total_interaction_depth(tr_particle) * 1e-3
-    return mfp_over_1000 / (TR.units.gr / TR.units.cm^2) * u"g/cm^2"
-end
+endcap_column_depth(tr_particle::TR.Particle) = 1e-3 * _interaction_column_depth(tr_particle)
 
 # =============================================================================
 # Column-depth profile along the ray (neutrino attenuation, PREM densities)
@@ -229,9 +239,8 @@ logarithmically, so its loss stays below ~1 % and ν_μ are not capped.
 """
 const TAU_NU_BOX_MAX_LAMBDA_FRACTION = 1e-2
 
-"Total interaction length of a TauRunner neutrino as a column depth (g/cm²)."
-_interaction_column_depth(tr_p::TR.Particle) =
-    TR.get_total_interaction_depth(tr_p) / (TR.units.gr / TR.units.cm^2) * u"g/cm^2"
+"Total (CC + NC) interaction length of a TauRunner neutrino, as a column depth."
+_interaction_column_depth(tr_p::TR.Particle) = _tr_column_depth(TR.get_total_interaction_depth(tr_p))
 
 """
     _neutrino_endcap(p, tr_p, prof) -> Quantity{grammage}
@@ -251,13 +260,11 @@ The ν_τ and ν_μ boxes are capped at the track.
 """
 function _neutrino_endcap(p::Particle, tr_p, prof)
     a = abs(Int(p.pdg))
-    s = Int(p.pdg) > 0 ? 1 : -1
     if a == 16
-        tau_box = _Xcd_of_e(prof, particle_vacuum_range(ParticleType(15s), p.energy, 1e-3))
+        tau_box = _Xcd_of_e(prof, _tau_box(_charged_partner(p.pdg), p.energy))
         return min(tau_box, TAU_NU_BOX_MAX_LAMBDA_FRACTION * _interaction_column_depth(tr_p), prof.Xcd_total)
     elseif a == 14
-        return min(uconvert(u"g/cm^2", particle_rock_range(p.energy, ParticleType(13s))),
-                   prof.Xcd_total)
+        return min(_muon_box(_charged_partner(p.pdg), p.energy), prof.Xcd_total)
     else
         return endcap_column_depth(tr_p)
     end
@@ -289,7 +296,7 @@ function _neutrino_macrostep(p::Particle{T}, prof, end_point, revd, xs, rng) whe
     Xrem <= endcap && return (final = p, pushes = Particle{T}[])
 
     # 2. sample column-depth step to next interaction
-    dX = TR.get_proposed_depth_step(tr_p; rng = rng) / (TR.units.gr / TR.units.cm^2) * u"g/cm^2"
+    dX = _tr_column_depth(TR.get_proposed_depth_step(tr_p; rng = rng))
     if Xrem - dX <= endcap
         # would enter the box before interacting -> advance to box edge and exit
         e_edge = _e_of_Xcd(prof, endcap)
@@ -307,11 +314,11 @@ function _neutrino_macrostep(p::Particle{T}, prof, end_point, revd, xs, rng) whe
         # electron partner dead (PROPOSAL absorbs electrons with no transport), so the
         # chain ends here with no final state.
         tr_p.survived || return (final = nothing, pushes = Particle{T}[])
-        lepton = Particle(ParticleType(Int(tr_p.id)), tr_p.energy / TR.units.GeV * u"GeV", pos, p.direction)
+        lepton = Particle(ParticleType(Int(tr_p.id)), _tr_energy(tr_p.energy), pos, p.direction)
         return (final = nothing, pushes = Particle{T}[lepton])
     else
         TR.interact!(tr_p, :NC; rng = rng)
-        nu = Particle(p.pdg, tr_p.energy / TR.units.GeV * u"GeV", pos, p.direction)
+        nu = Particle(p.pdg, _tr_energy(tr_p.energy), pos, p.direction)
         return (final = nothing, pushes = Particle{T}[nu])
     end
 end

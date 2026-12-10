@@ -194,8 +194,7 @@ function force_interaction_vertex(
 ) where {T<:Real}
     revd = reverse(d)
     λ = sigma_tot > 0.0u"cm^2" ? uconvert(u"g/cm^2", ISOSCALAR_NUCLEON_MASS / sigma_tot) : Inf * u"g/cm^2"
-    pdg_in = Int(close_state.pdg)
-    pdg_out = pdg_in > 0 ? ParticleType(pdg_in - 1) : ParticleType(pdg_in + 1)
+    pdg_out = _charged_partner(close_state.pdg)
 
     # The forced region: from the neutrino's stop to END, for every flavour.
     range = _dist_from_end(first(intersections).point, close_state.position)
@@ -224,12 +223,12 @@ section. The weight uses `dsigma` only through `dsigma / sigma`, the density
 function _cc_interaction(close_state::Particle, trxs = _tr_xs[])
     E = ustrip(u"eV", close_state.energy)
     tr_p = TR.Particle(TR.ParticleType(Int(close_state.pdg)), E, 0.0, trxs)
-    nutype = TR.Particles.nutype(tr_p)
-    sigma = TR.total_cross_section(trxs, E, nutype, :CC) / TR.units.cm^2 * u"cm^2"
+    nutype = _nutype(close_state.pdg)
+    sigma = _tr_area(TR.total_cross_section(trxs, E, nutype, :CC))
     TR.interact!(tr_p, :CC)
     z = (tr_p.energy - TR.Particles.EMIN) / (E - TR.Particles.EMIN)      # as interact! sets the energy
-    dsigma = TR.differential_cross_section(trxs, E, z, nutype, :CC) / TR.units.cm^2 * u"cm^2"
-    return sigma, tr_p.energy / TR.units.GeV * u"GeV", dsigma
+    dsigma = _tr_area(TR.differential_cross_section(trxs, E, z, nutype, :CC))
+    return sigma, _tr_energy(tr_p.energy), dsigma
 end
 
 """
@@ -240,10 +239,12 @@ one that sets how fast the propagation absorbs it.
 """
 function _total_cross_section(nu::Particle, trxs = _tr_xs[])
     E = ustrip(u"eV", nu.energy)
-    nutype = Int(nu.pdg) < 0 ? "nubar" : "nu"
-    sigma = TR.total_cross_section(trxs, E, nutype, :CC) + TR.total_cross_section(trxs, E, nutype, :NC)
-    return sigma / TR.units.cm^2 * u"cm^2"
+    nutype = _nutype(nu.pdg)
+    return _tr_area(TR.total_cross_section(trxs, E, nutype, :CC) + TR.total_cross_section(trxs, E, nutype, :NC))
 end
+
+"TauRunner's name for the neutrino type of `pdg`: \"nu\" or \"nubar\"."
+_nutype(pdg) = Int(pdg) < 0 ? "nubar" : "nu"
 
 """
 Internal implementation of inject_neutrino_event containing the core logic.

@@ -29,7 +29,7 @@ function _old_mc_density(area, emin, emax, gamma, thetamin, thetamax, phimin, ph
 end
 
 function _old_phys_density(cd, density, dsigma)
-    miso = TamboSim.speedoflight^(-2) * (938.27208816u"MeV" + 939.5654133u"MeV") / 2
+    miso = TamboSim.ISOSCALAR_NUCLEON_MASS
     p  = cd / miso
     p *= density / cd
     p *= dsigma
@@ -129,7 +129,7 @@ function test_forced_neutrino_exact_interaction_probability()
     # (CC) in the box: (σ_CC/σ_tot)(1 − exp(−σ_tot X/m)), not its linear term.
     ps = _test_neutrino_ps()
     σcc, σtot, dσ = 4e-33u"cm^2", 6e-33u"cm^2", 7e-35u"cm^2"
-    miso = TamboSim.speedoflight^(-2) * (938.27208816u"MeV" + 939.5654133u"MeV") / 2
+    miso = TamboSim.ISOSCALAR_NUCLEON_MASS
     point(X, σt) = ForcedNeutrinoInteractionPoint(1e4u"GeV", π/4, 1.0, 500.0u"m^2",
                                                   X, 2.65u"g/cm^3", σcc, dσ, σt)
     for X in (1e3u"g/cm^2", 1e6u"g/cm^2", 1e8u"g/cm^2")      # thin box to ~0.4 interaction lengths

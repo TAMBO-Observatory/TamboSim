@@ -1,9 +1,6 @@
 const AIR_DENSITY = 1.205e-3 * u"g"/u"cm"^3
 const ROCK_DENSITY = 2.65 * u"g"/u"cm"^3
 
-"""Isoscalar nucleon mass, (m_p + m_n)/2, as in the forced-event weight."""
-const ISOSCALAR_NUCLEON_MASS = speedoflight^(-2) * (938.27208816u"MeV" + 939.5654133u"MeV") / 2
-
 """
     _vertex_column_depth(X, λ) -> Quantity{g/cm^2}
 

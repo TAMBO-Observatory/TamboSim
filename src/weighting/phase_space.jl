@@ -159,9 +159,8 @@ function (ps::NeutrinoInjectionPS)(pt::ForcedNeutrinoInteractionPoint)
     # (σ_CC/σ_tot)(1 − exp(−σ_tot cd/m)). Frames written before σ_tot was stored
     # load with σ_tot = 0, which gives the first-order term σ_CC cd/m they were
     # weighted with.
-    miso = speedoflight^(-2) * (938.27208816u"MeV" + 939.5654133u"MeV") / 2
-    τtot = uconvert(NoUnits, pt.cd * pt.sigma_tot / miso)
-    phys  = pt.cd / miso
+    τtot = uconvert(NoUnits, pt.cd * pt.sigma_tot / ISOSCALAR_NUCLEON_MASS)
+    phys  = pt.cd / ISOSCALAR_NUCLEON_MASS
     phys *= τtot > 0 ? -expm1(-τtot) / τtot : 1.0
     phys *= pt.rho / pt.cd
     phys *= pt.dsigma

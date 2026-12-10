@@ -54,11 +54,9 @@ export PhaseSpace,
 
 using Arrow
 using CoordinateTransformations
-using Dierckx: Spline1D, Spline2D
 using Distributions: Uniform, Poisson
 using Glob
 using HDF5
-using Integrals
 using JLD2: jldopen, JLDFile, load
 import JLD2
 using JSON3

@@ -263,11 +263,11 @@ function run_propagate_through_earth_tests()
         # gives all three segments the crust density; in the neutrino's profile the
         # valley gets the air density and the ridges keep PREM. Segment k is read
         # from intersections[k]: a normal along the ray is rock, one against it air.
-        earth = TamboSim.TR.construct_earth(layers = [(1, 2.6)])
+        earth = TamboSim._tr_earth[]
         R = TamboSim.TR.radius(earth) / TamboSim.TR.units.meter * u"m"
         cs = CoordinateSystem(SVector{3}([0.0u"m", 0.0u"m", 0.0u"m"]),
                               SMatrix{3, 3, Float64, 9}([1.0 0.0 0.0; 0.0 1.0 0.0; 0.0 0.0 1.0]))
-        prem = [(center = Coordinate(0.0u"m", 0.0u"m", 0.0u"m", cs),)]
+        prem = [Sphere(Coordinate(0.0u"m", 0.0u"m", 0.0u"m", cs), R)]
         revd = Direction([1.0, 0.0, 0.0], cs)
         ix(x, nx) = TriangleIntersection(Coordinate(x, 0.0u"m", R, cs), Direction([nx, 0.0, 0.0], cs),
                                          x, 0.0, 0.0, true, 1)
@@ -281,6 +281,22 @@ function run_propagate_through_earth_tests()
         @test prof.ρ[[1, 2, 4]] == prem_only[[1, 2, 4]]
         # The 3 km valley adds only 3 km of air to the column depth.
         @test prof.Xcd[3] - prof.Xcd[2] ≈ uconvert(u"g/cm^2", AIR_DENSITY * 3000.0u"m") rtol=1e-12
+
+        # A geometry whose outer sphere is not TauRunner's Earth is refused.
+        small = [Sphere(Coordinate(0.0u"m", 0.0u"m", 0.0u"m", cs), R - 2.0u"km")]
+        @test_throws ErrorException compute_density_prem(ixs, earth, small)
+    end
+
+    @testset "TauRunner's Earth is PREM to 6368 km under 3 km of rock" begin
+        TR = TamboSim.TR
+        earth = TamboSim._tr_earth[]
+        @test TR.radius(earth) / TR.units.km ≈ 6371.0
+        ρ(r_km) = TR.get_density(earth, r_km / 6371.0) / TR.units.DENSITY_CONV * u"g/cm^3"
+        @test ρ(6370.0) == ROCK_DENSITY
+        @test ρ(6360.0) ≈ 2.6u"g/cm^3"
+        # PREM's polynomials are in r / 6371 km: lower mantle at 5000 km
+        x = 5000.0 / 6371.0
+        @test ρ(5000.0) ≈ (7.9565 - 6.4761x + 5.5283x^2 - 3.0807x^3) * u"g/cm^3" rtol=1e-12
     end
 
     @testset "Anomaly counters" begin
@@ -517,6 +533,8 @@ function run_propagate_through_earth_tests()
     d_short, ixs_short = trace(30.0u"km", 100.0u"km")      # a few muon boxes at most
 
     @testset "Column-depth profile along a traced ray" begin
+        # The committed geometry's outer sphere is TauRunner's surface.
+        @test maximum(s.radius for s in prem) ≈ 6371.0u"km" atol=1.0u"m"
         ixs = ixs_deep
         END = first(ixs).point
 
@@ -867,8 +885,8 @@ function run_propagate_through_earth_tests()
         @test isempty(cache)
 
         # Near the detector the ray alternates rock and valley air: rock segments
-        # take their PREM shell density and air keeps its nominal density, so no
-        # segment runs at StandardRock's 2.65 g/cm³.
+        # take the density of TauRunner's Earth at their depth (the 3 km of rock at
+        # ROCK_DENSITY above 6368 km, PREM below) and air keeps its nominal density.
         mu = Particle(ParticleType(13), 1e7u"GeV", 500.0u"m" * reverse(d_deep) + END, d_deep)
         fx = intersect_all(prem, bvh, Ray(mu))
         is_rock = compute_density(fx, mu.direction) .> 1u"g/cm^3"
@@ -881,6 +899,5 @@ function run_propagate_through_earth_tests()
         @test Set(keys(cache)) ==
               Set(key(13, is_rock[k] ? ρ_prem[k] : AIR_DENSITY) for k in eachindex(fx))
         @test haskey(cache, key(13, AIR_DENSITY))
-        @test !haskey(cache, key(13, ROCK_DENSITY))
     end
 end

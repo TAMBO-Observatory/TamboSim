@@ -66,8 +66,7 @@ cache bounded. This matches how TauRunner assigns a density to each shell in
 """
 function _prem_segment_densities(particle::Particle{T}, ixs, prem) where {T<:Real}
     earth = _tr_earth[]
-    center = prem[1].center
-    R_earth_m = TR.radius(earth) / TR.units.meter   # outer radius, meters (numeric)
+    center, R_earth_m = _tr_earth_frame(earth, prem)
     ρ = Vector{Quantity{T, mdim/ldim^3}}(undef, length(ixs))
     prv = 0.0u"m"
     for (idx, ix) in enumerate(ixs)

@@ -102,6 +102,23 @@ end
 # =============================================================================
 
 """
+    _tr_earth_frame(earth, prem) -> (center, R_m)
+
+Center of the geometry's spheres `prem` and the radius of TauRunner's Earth `earth`
+in meters, by which a radius is divided before TauRunner evaluates its density
+there. Errors unless the outer sphere of `prem` is TauRunner's outer surface, so
+that both describe the same Earth.
+"""
+function _tr_earth_frame(earth, prem)
+    R = TR.radius(earth) / TR.units.meter * u"m"
+    outer = maximum(s.radius for s in prem)
+    abs(outer - R) <= 1.0u"m" || error(
+        "The geometry's outer sphere is at $(uconvert(u"km", outer)), TauRunner's Earth at " *
+        "$(uconvert(u"km", R)): rebuild the geometry with PREM radii up to 6371 km.")
+    return prem[1].center, ustrip(u"m", R)
+end
+
+"""
     compute_density_prem(intersections, earth, prem) -> Vector{density}
 
 Per-segment PREM density (g/cm³) along the intersection list. Segment `k`
@@ -110,8 +127,7 @@ density evaluated at its midpoint radius via TauRunner's `get_density`. Element
 1 is a zero placeholder (the detector-point-to-END stub carries no medium).
 """
 function compute_density_prem(intersections, earth, prem)
-    center = prem[1].center
-    R_earth_m = TR.radius(earth) / TR.units.meter   # outer radius, meters (numeric)
+    center, R_earth_m = _tr_earth_frame(earth, prem)
     N = length(intersections)
     ρ = Vector{typeof(1.0u"g/cm^3")}(undef, N)
     ρ[1] = 0.0u"g/cm^3"

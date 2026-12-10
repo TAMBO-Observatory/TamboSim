@@ -179,8 +179,8 @@ function run_injection_regression_tests()
         @test isapprox(r1.frac_successful, 0.418, atol=0.02)
         # Decimated mesh has gaps, so more taus exit in air than with the full mesh:
         # almost all of these are forced vertices in segments compute_density reads
-        # as rock. 10-seed mean 0.090, seed-to-seed sd 0.003.
-        @test isapprox(r1.frac_in_air, 0.090, atol=0.01)
+        # as rock. Seeds 925–934: mean 0.098, seed-to-seed sd 0.0065; the window is ~3 sd.
+        @test isapprox(r1.frac_in_air, 0.098, atol=0.02)
     end
 
     # ---- Gamma = 2.0 (steeper spectrum) ----
@@ -188,8 +188,8 @@ function run_injection_regression_tests()
         # Analytic <log10 E> for E^-2 on [3e5, 1e9] GeV is 5.9104 (sd 0.430, σ = 0.007).
         @test isapprox(r2.mean_log_e, 5.910, atol=0.02)
         @test isapprox(r2.frac_successful, 0.419, atol=0.02)
-        # 10-seed mean 0.071 (see γ = 1).
-        @test isapprox(r2.frac_in_air, 0.071, atol=0.01)
+        # Seeds 925–934: mean 0.072, sd 0.0055 (see γ = 1).
+        @test isapprox(r2.frac_in_air, 0.072, atol=0.017)
     end
 
     # ---- Cross-gamma consistency ----

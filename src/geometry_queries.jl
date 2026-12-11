@@ -187,10 +187,11 @@ end
 Rock path length and column depth a `ray` crosses through the topography
 mesh `bvh`, out to a distance `cap` along the ray.
 
-A segment is rock where the mesh puts it below ground, as in
-[`segment_media`](@ref), and the terrain's rock is standard rock
-(`ROCK_DENSITY`). Only the mesh is consulted, not the Earth model under it.
-The final segment is clipped at `cap`.
+A segment is rock where the mesh puts it below ground, at the density of
+standard rock (`ROCK_DENSITY`). This is [`segment_media`](@ref)'s model near
+the surface, where rock is standard rock down to 3 km below sea level; only the
+mesh is consulted, not the Earth model under it, so for paths that go deeper
+than that use `segment_media`. The final segment is clipped at `cap`.
 
 # Returns
 - `(path_length, grammage)` — rock path length (`u"km"`) and column depth

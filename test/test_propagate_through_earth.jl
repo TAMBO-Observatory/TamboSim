@@ -144,7 +144,7 @@ function _chain_violations(steps, prof, end_point, revd)
             (r.final.pdg == p.pdg && r.final.energy == p.energy) || note("final is not the input neutrino")
             isapprox(dist(r.final), box; atol=tol) || note("final not at the box edge $box")
         elseif kind == :lepton_to_edge
-            r.final.pdg == p.pdg || note("final changed flavour")
+            r.final.pdg == p.pdg || note("final changed flavor")
             isapprox(dist(r.final), box; atol=_SEGMENT_CAP_TOL) || note("final not at the box edge $box")
         elseif kind == :cc
             abs(Int(r.pushes[1].pdg)) == abs(Int(p.pdg)) - 1 || note("CC pushed $(r.pushes[1].pdg)")

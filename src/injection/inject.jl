@@ -437,8 +437,10 @@ This function performs several steps:
 # Returns
 - `Tuple{Particle, Particle, Particle, Union{PhaseSpacePoint, Nothing}}`:
     - `initial_state`: The initial `Particle` state at injection.
-    - `close_state`: The `Particle` state just before the final interaction or at detector entry.
-    - `final_state`: The `Particle` state after interaction, or the `close_state` if it's a charged lepton.
+    - `close_state`: The output of the through-Earth propagation: the neutrino at
+      its stop, or the charged lepton that reached its box.
+    - `final_state`: The charged lepton made at the forced vertex, or the
+      `close_state` if that is already a charged lepton.
     - `point`: A `PhaseSpacePoint` (forced-CC or upstream-converted) when the event
       succeeded, otherwise `nothing` (failed/below-threshold paths).
 
@@ -769,8 +771,10 @@ in place by:
    - `<prefix>_taurunner_output_state` — the through-Earth propagation's
      output (the key keeps its historical name): the neutrino at its stop, or
      the charged lepton that reached its box.
-   - `<prefix>_final_state`            — the forced CC interaction vertex
-     inside rock (omitted when no rock crossing is found along the trajectory).
+   - `<prefix>_final_state`            — the charged lepton the event hands on:
+     the one made at the forced CC vertex, or the one that reached its box.
+     Omitted when there is none (the trajectory failed, the chain was absorbed,
+     or the neutrino stopped below TauRunner's table).
    - `phase_space_point`               — per-event phase-space coordinates
      consumed downstream by `oneweight` / `oneweights`.
 

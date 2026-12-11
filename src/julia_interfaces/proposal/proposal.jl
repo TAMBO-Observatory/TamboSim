@@ -232,20 +232,20 @@ function generate_config(
         config["CrossSections"] = cross_sections
     end
 
-    # Write config to a temp dir (not _config_dir[], which may be read-only).
-    # The filename must encode every parameter that changes the config: two
-    # configs differing only in cuts or density would otherwise collide on one
-    # path, and whichever was written last would silently win.
-    particle_name = pdg_to_name(lepton_id)
-    rho_tag = mass_density === nothing ? "nominal" : "rho$(round(Float64(mass_density), digits=4))"
-    config_filename = "proposal_config_$(particle_name)_$(medium)_" *
-                      "e$(ecut)_v$(vcut)_c$(do_continuous)_$(rho_tag).json"
-    config_path = joinpath(tempdir(), config_filename)
-
-    open(config_path, "w") do io
-        JSON3.write(io, config)
+    # Write config to a temp dir (not _config_dir[], which may be read-only), shared
+    # by every job on the machine. The filename carries a hash of the whole config,
+    # so two configs that differ in anything (cuts, density, cross sections, tables
+    # directory) never share a path; and the file is written under another name and
+    # moved into place, so a job never reads one half-written by another.
+    json = JSON3.write(config)
+    config_path = joinpath(tempdir(), "proposal_config_$(pdg_to_name(lepton_id))_$(medium)_" *
+                                      "$(string(hash(json), base = 16)).json")
+    if !isfile(config_path)
+        tmp, io = mktemp(tempdir())
+        write(io, json)
+        close(io)
+        mv(tmp, config_path; force = true)
     end
-
     return config_path
 end
 

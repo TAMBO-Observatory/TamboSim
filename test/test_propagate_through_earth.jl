@@ -337,12 +337,17 @@ function run_propagate_through_earth_tests()
     end
 
     @testset "PROPOSAL config generation" begin
-        # Configs differing only in cuts or density must not collide on one path;
-        # a shared path means whichever was written last silently wins.
+        # Configs differing in anything (cuts, density, cross sections) must not
+        # collide on one path; a shared path means whichever was written last wins.
         nominal = generate_config(15, "StandardRock", 0.5, 0.05, true)
         deep    = generate_config(15, "StandardRock", -1, 1e-3, true)
         dense   = generate_config(15, "StandardRock", -1, 1e-3, true; mass_density=11.0)
-        @test length(unique([nominal, deep, dense])) == 3
+        brems(p) = Dict("brems" => Dict("parametrization" => p, "lpm" => true))
+        kkp     = generate_config(15, "StandardRock", 0.5, 0.05, true; cross_sections=brems("KelnerKokoulinPetrukhin"))
+        abb     = generate_config(15, "StandardRock", 0.5, 0.05, true; cross_sections=brems("AndreevBezrukovBugaev"))
+        @test length(unique([nominal, deep, dense, kkp, abb])) == 5
+        # The same config is the same file.
+        @test generate_config(15, "StandardRock", 0.5, 0.05, true) == nominal
 
         parsed = JSON3.read(read(dense, String))
         @test parsed["sectors"][1]["density_distribution"]["mass_density"] == 11.0

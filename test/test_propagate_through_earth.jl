@@ -85,7 +85,7 @@ function _replay_chain(particle, ixs, end_point, prem, bvh, seed)
         p = pop!(stack)
         r = TamboSim._is_neutrino(p.pdg) ?
             _neutrino_macrostep(p, prof, end_point, revd, TamboSim._tr_xs[], rng) :
-            _charged_macrostep(p, end_point, prem, bvh)
+            _charged_macrostep(p, end_point, prem, bvh, rng)
         push!(steps, (p, r))
         r.final !== nothing && push!(finals, r.final)
         append!(stack, r.pushes)
@@ -272,10 +272,10 @@ function run_propagate_through_earth_tests()
         @test isempty(propagation_anomalies())
         TamboSim._note_anomaly!(:segments_exhausted)
         TamboSim._note_anomaly!(:segments_exhausted)
-        TamboSim._note_anomaly!(:tau_decay_without_nu)
+        TamboSim._note_anomaly!(:lepton_at_rest)
         counts = propagation_anomalies()
         @test counts[:segments_exhausted] == 2
-        @test counts[:tau_decay_without_nu] == 1
+        @test counts[:lepton_at_rest] == 1
         # The accessor must hand back a copy, not the live table.
         counts[:segments_exhausted] = 99
         @test propagation_anomalies()[:segments_exhausted] == 2
@@ -584,6 +584,44 @@ function run_propagate_through_earth_tests()
         r = _charged_macrostep(mu, END, prem, bvh)
         @test r.final === nothing
         @test isempty(r.pushes)
+    end
+
+    @testset "Regenerated ν_τ follows the polarized τ-decay spectrum" begin
+        pos = first(ixs_mid).point
+        for (τ, ν) in ((15, 16), (-15, -16))
+            tau = Particle(ParticleType(τ), 1e8u"GeV", pos, d_mid, 2.0u"s")
+            rng = Random.MersenneTwister(7)
+            nus = [TamboSim._regenerated_tau_neutrino(tau, rng) for _ in 1:20_000]
+            @test all(nu -> nu.pdg == ParticleType(ν), nus)
+            @test all(nu -> nu.position == tau.position && nu.direction == tau.direction &&
+                            nu.time == tau.time, nus)
+            z = [ustrip(NoUnits, nu.energy / tau.energy) for nu in nus]
+            @test all(x -> 0 < x < 1, z)
+            # TauRunner's spectrum for a left-handed τ⁻ (right-handed τ⁺) has ⟨z⟩ ≈ 0.39;
+            # PROPOSAL's unpolarized decay, which this replaced, gives ≈ 0.31.
+            @test 0.38 < mean(z) < 0.41
+        end
+        # Drawn from the chain's own rng, so a seeded chain is reproducible.
+        tau = Particle(ParticleType(15), 1e8u"GeV", pos, d_mid)
+        @test TamboSim._regenerated_tau_neutrino(tau, Random.MersenneTwister(3)).energy ==
+              TamboSim._regenerated_tau_neutrino(tau, Random.MersenneTwister(3)).energy
+
+        # Through _charged_macrostep: a τ that decays before its box hands on a ν_τ
+        # with z = E_ν/E_τ-at-decay from that spectrum, over many decays.
+        END = first(ixs_mid).point
+        revd = reverse(d_mid)
+        E0 = 1e6u"GeV"
+        start = endcap_decay_length(Particle(ParticleType(15), E0, END, d_mid)) + 5.0u"km"
+        rng = Random.MersenneTwister(11)
+        PP.set_random_seed(Int32(11))
+        frac = Float64[]
+        for _ in 1:2000
+            r = _charged_macrostep(Particle(ParticleType(15), E0, start * revd + END, d_mid), END, prem, bvh, rng)
+            length(r.pushes) == 1 && push!(frac, ustrip(NoUnits, r.pushes[1].energy / E0))
+        end
+        @test length(frac) == 2000          # γcτ ≈ 50 m at 1 PeV: every τ decays long before its box
+        # Barely any energy is lost first, so E_ν/E0 ≈ z: ≈ 0.39 ± 0.006 here, ≈ 0.31 unpolarized.
+        @test 0.35 < mean(frac) < 0.43
     end
 
     @testset "propagate_through_the_earth!: ν_μ and ν_e" begin

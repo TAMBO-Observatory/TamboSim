@@ -534,8 +534,10 @@ function run_propagate_through_earth_tests()
         # spectrum below E_min would be the one at E_min.
         # (differential_cross_section divides the tabulated value by E; undo that.)
         tabulated(E_GeV) = TamboSim.TR.differential_cross_section(trxs, E_GeV * 1e9, 0.5, "nu", :CC) * E_GeV
-        @test tabulated(100.0) == tabulated(500.0) == tabulated(ustrip(u"GeV", E_min))
-        @test tabulated(2e3) != tabulated(ustrip(u"GeV", E_min))
+        # Equal up to rounding: the last bit differs between platforms.
+        @test tabulated(100.0) ≈ tabulated(ustrip(u"GeV", E_min)) rtol=1e-12
+        @test tabulated(500.0) ≈ tabulated(ustrip(u"GeV", E_min)) rtol=1e-12
+        @test !isapprox(tabulated(2e3), tabulated(ustrip(u"GeV", E_min)); rtol=1e-3)
     end
 
     @testset "The lepton energy fraction is read back from interact!" begin

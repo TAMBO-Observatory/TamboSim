@@ -1,12 +1,45 @@
-# Why an injected event has no final state, stored as the `id` of its null
-# initial state: the trajectory failed (-1 to -4), or the neutrino's chain through
-# the Earth ended without one (-5: absorbed, e.g. a muon that ranged out). Errors
-# in the transport itself are not codes: they stop the run.
-const INJECTION_ERROR_NO_VISIBLE_TRIANGLES = -1
-const INJECTION_ERROR_NO_INTERSECTIONS = -2
-const INJECTION_ERROR_AIR_ONLY = -3
-const INJECTION_ERROR_INSUFFICIENT_INTERSECTIONS = -4
+# =============================================================================
+# Injection outcome codes
+#
+# Why an injected event carries no weight, stored as the `id` of its initial state
+# (0 for an event that has a phase-space point). The event still counts in
+# `nevent`. Problems in the transport itself are not codes: they raise an error
+# and stop the run.
+#
+# The trajectory has no path through matter (the initial state is null: its
+# energy and position are NaN, its direction is kept):
+#   -1  INJECTION_NO_VISIBLE_TRIANGLES   No detector triangle faces the sampled
+#       direction without being shadowed by terrain. Also used by cosmic-ray
+#       injection.
+#   -2  INJECTION_NO_INTERSECTIONS       The ray traced back from the detector
+#       hits nothing: the direction comes from the sky.
+#   -3  INJECTION_AIR_ONLY               The ray crosses only air apart from the
+#       detector's own ground, which `mask_helper` masks.
+#   -4  INJECTION_INSUFFICIENT_INTERSECTIONS   Fewer than two intersections are
+#       left after masking. A ray that starts and ends outside a closed surface
+#       crosses it an even number of times, so on a closed mesh this does not
+#       happen: it points at a hole in the mesh.
+#
+# The neutrino's chain through the Earth ends without a final state:
+#   -5  INJECTION_ABSORBED               The chain is absorbed (the initial state
+#       is null): a muon stops before its box, a ν_e has a CC (its electron is not
+#       transported), or a charged lepton is made at or near rest.
+#   -6  INJECTION_TRACE_MISMATCH         A charged lepton's own trace toward the
+#       detector ends before its box, or crosses nothing (the initial state is
+#       null). Its trace and the neutrino's disagree about the geometry; this
+#       should not happen, and is also counted in `propagation_anomalies`.
+#   -7  INJECTION_BELOW_THRESHOLD        The neutrino reaches its stop below
+#       TauRunner's differential cross-section table (1 TeV), so no interaction is
+#       forced. A deliberate lower limit: such neutrinos are below TAMBO's range.
+#       The initial state keeps its energy and position.
+# =============================================================================
+const INJECTION_NO_VISIBLE_TRIANGLES = -1
+const INJECTION_NO_INTERSECTIONS = -2
+const INJECTION_AIR_ONLY = -3
+const INJECTION_INSUFFICIENT_INTERSECTIONS = -4
 const INJECTION_ABSORBED = -5
+const INJECTION_TRACE_MISMATCH = -6
+const INJECTION_BELOW_THRESHOLD = -7
 
 """
     DetectorProperties{T}
@@ -145,18 +178,18 @@ function validate_earth_trajectory(
     intersections = intersect_all(prem, bvh, ray)
 
     if isempty(intersections)
-        return nothing, INJECTION_ERROR_NO_INTERSECTIONS
+        return nothing, INJECTION_NO_INTERSECTIONS
     end
 
     mask = mask_helper(intersections, detector_region, revd)
     filtered = @views intersections[mask]
 
     if sum(mask) == 0
-        return nothing, INJECTION_ERROR_AIR_ONLY
+        return nothing, INJECTION_AIR_ONLY
     end
 
     if length(filtered) < 2
-        return nothing, INJECTION_ERROR_INSUFFICIENT_INTERSECTIONS
+        return nothing, INJECTION_INSUFFICIENT_INTERSECTIONS
     end
 
     return filtered, 0
@@ -304,7 +337,7 @@ function _inject_neutrino_event_impl(
     )
 
     if isnothing(p)
-        return _create_null_neutrino_result(pdg, INJECTION_ERROR_NO_VISIBLE_TRIANGLES, d, cs, T)
+        return _create_null_neutrino_result(pdg, INJECTION_NO_VISIBLE_TRIANGLES, d, cs, T)
     end
 
     # Validate trajectory through Earth
@@ -333,16 +366,15 @@ function _inject_neutrino_event_impl(
 
     local close_state, final_state, point
     try
-        finals = propagate_through_the_earth!(initial_state, prof, end_point, prem, bvh, rng)
+        finals, ended = propagate_through_the_earth!(initial_state, prof, end_point, prem, bvh, rng)
 
         # NeutrinoInjection carries a single injection_final_state.
         length(finals) > 1 &&
             error("_inject_neutrino_event_impl: propagate_through_the_earth! returned " *
                   "$(length(finals)) final states; NeutrinoInjection supports one")
-        # No final state: the chain was absorbed (a ν_e CC, a muon that ranged out,
-        # a lepton made at rest) or culled (see `propagation_anomalies`).
-        close_state = isempty(finals) ? Particle(T) : finals[1]
-        isnan(close_state.energy) && return _create_null_neutrino_result(pdg, INJECTION_ABSORBED, d, cs, T)
+        # No final state: `ended` says why (INJECTION_ABSORBED or INJECTION_TRACE_MISMATCH).
+        isempty(finals) && return _create_null_neutrino_result(pdg, ended, d, cs, T)
+        close_state = finals[1]
 
         theta, phi = cart_to_sph(d)
         area = sum(visible_areas)
@@ -356,7 +388,9 @@ function _inject_neutrino_event_impl(
 
         E_min, E_max = _forced_energy_range()
         if close_state.energy < E_min
-            return initial_state, close_state, Particle(T), nothing
+            below = Particle(INJECTION_BELOW_THRESHOLD, initial_state.pdg, initial_state.energy,
+                             initial_state.position, initial_state.direction)
+            return below, close_state, Particle(T), nothing
         end
         close_state.energy <= E_max || error(
             "_inject_neutrino_event_impl: the neutrino reached its stop at $(close_state.energy), " *
@@ -436,13 +470,15 @@ This function performs several steps:
 
 # Returns
 - `Tuple{Particle, Particle, Particle, Union{PhaseSpacePoint, Nothing}}`:
-    - `initial_state`: The initial `Particle` state at injection.
+    - `initial_state`: The initial `Particle` state at injection. Its `id` is 0, or,
+      for an event without a `point`, the outcome code saying why (the
+      `INJECTION_*` constants at the top of `src/injection/inject.jl`).
     - `close_state`: The output of the through-Earth propagation: the neutrino at
       its stop, or the charged lepton that reached its box.
     - `final_state`: The charged lepton made at the forced vertex, or the
       `close_state` if that is already a charged lepton.
     - `point`: A `PhaseSpacePoint` (forced-CC or upstream-converted) when the event
-      succeeded, otherwise `nothing` (failed/below-threshold paths).
+      succeeded, otherwise `nothing`.
 
 A charged lepton's time counts from the interaction that made it (the forced
 vertex, or the last CC upstream), so `final_state.time` is its flight time since
@@ -599,7 +635,7 @@ function inject_cosmicray_event(
     if isnothing(p)
         coord = Coordinate([NaN, NaN, NaN].*u"m", cs)
         dir = Direction([NaN, NaN, NaN], cs)
-        nan_particle = Particle(INJECTION_ERROR_NO_VISIBLE_TRIANGLES, ParticleType(pdg), NaN*u"GeV", coord, dir)
+        nan_particle = Particle(INJECTION_NO_VISIBLE_TRIANGLES, ParticleType(pdg), NaN*u"GeV", coord, dir)
         return nan_particle, nan_particle, nothing
     end
 
@@ -767,14 +803,15 @@ in place by:
    - `<prefix>_initial_state`          — the hypothetical primary at the
      Earth entry point with source-spectrum energy. Position is the
      outermost intersection of the backward ray with the terrain or
-     PREM sphere; energy is a draw from the source power law.
+     PREM sphere; energy is a draw from the source power law. For an event
+     without a `phase_space_point`, its `id` is the outcome code saying why
+     (the `INJECTION_*` constants at the top of `src/injection/inject.jl`).
    - `<prefix>_taurunner_output_state` — the through-Earth propagation's
      output (the key keeps its historical name): the neutrino at its stop, or
      the charged lepton that reached its box.
    - `<prefix>_final_state`            — the charged lepton the event hands on:
      the one made at the forced CC vertex, or the one that reached its box.
-     Omitted when there is none (the trajectory failed, the chain was absorbed,
-     or the neutrino stopped below TauRunner's table).
+     Omitted when there is none.
    - `phase_space_point`               — per-event phase-space coordinates
      consumed downstream by `oneweight` / `oneweights`.
 
@@ -878,7 +915,7 @@ function inject_neutrinos!(
 
     anomalies = propagation_anomalies()
     isempty(anomalies) ||
-        @warn "inject_neutrinos!: chains culled for a reason other than absorption " *
+        @warn "inject_neutrinos!: some chains ended in a rare corner of the transport " *
               "(see `propagation_anomalies`)" anomalies
 end
 

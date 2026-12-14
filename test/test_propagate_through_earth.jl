@@ -159,6 +159,9 @@ function _chain_violations(steps, prof, end_point, revd)
         elseif kind == :lepton_killed
             abs(Int(p.pdg)) == 13 || note("only a muon may end a charged-lepton chain")
         end
+        # A step that ends its chain says it was absorbed; any other step says nothing.
+        r.ended == (kind in (:nu_killed, :lepton_killed) ? TamboSim.INJECTION_ABSORBED : 0) ||
+            note("$kind step ended with code $(r.ended)")
     end
     return bad
 end
@@ -182,8 +185,8 @@ function _run_chains(nu, ixs, prem, bvh, seeds)
     all_finals = Vector{typeof(nu)}[]
     prof = _build_column_depth_profile(ixs, prem, revd)
     for seed in seeds
-        finals = propagate_through_the_earth!(nu, prof, end_point, prem, bvh, TamboSim._seed_event_rng(seed))
-        again = propagate_through_the_earth!(nu, prof, end_point, prem, bvh, TamboSim._seed_event_rng(seed))
+        finals = propagate_through_the_earth!(nu, prof, end_point, prem, bvh, TamboSim._seed_event_rng(seed)).finals
+        again = propagate_through_the_earth!(nu, prof, end_point, prem, bvh, TamboSim._seed_event_rng(seed)).finals
         replayed, steps, _ = _replay_chain(nu, ixs, end_point, prem, bvh, seed)
         push!(all_finals, finals)
         (length(again) == length(finals) && all(_same_particle.(again, finals))) ||
@@ -692,6 +695,7 @@ function run_propagate_through_earth_tests()
         r = _charged_macrostep(Particle(ParticleType(15), 1.78u"GeV", 10.0u"km" * revd + END, d_mid),
                                prof, END, prem, bvh, Random.MersenneTwister(1))
         @test r.final === nothing && isempty(r.pushes)
+        @test r.ended == TamboSim.INJECTION_ABSORBED
         @test get(propagation_anomalies(), :lepton_at_rest, 0) == 1
 
         # Just above the guard a τ goes to PROPOSAL and decays with finite products.
@@ -804,13 +808,17 @@ function run_propagate_through_earth_tests()
         Random.seed!(77)
         n_nu = 0
         for _ in 1:300
-            _, cstate, fstate, wp = inject_neutrino_event(16, prem, bvh, cs, d_frame["detector_region"],
-                                                          as, low, detector_props; tr_seed = rand(UInt32))
+            istate, cstate, fstate, wp = inject_neutrino_event(16, prem, bvh, cs, d_frame["detector_region"],
+                                                               as, low, detector_props; tr_seed = rand(UInt32))
             isnan(ustrip(u"GeV", cstate.energy)) && continue
             TamboSim._is_neutrino(cstate.pdg) || continue
             n_nu += 1
             @test wp === nothing
             @test isnan(ustrip(u"GeV", fstate.energy))
+            # Coded, and the initial state keeps what was drawn.
+            @test istate.id == TamboSim.INJECTION_BELOW_THRESHOLD
+            @test 200.0u"GeV" <= istate.energy <= 900.0u"GeV"
+            @test istate.pdg == cstate.pdg
         end
         @test n_nu > 50
     end
@@ -830,6 +838,7 @@ function run_propagate_through_earth_tests()
         r = _charged_macrostep(tau, prof, END, prem, bvh, Random.MersenneTwister(1))
         @test r.final !== nothing
         @test isempty(r.pushes)
+        @test r.ended == 0
         @test r.final.pdg == tau.pdg
         @test dist(r.final) ≈ box atol=1e-3u"m"
         @test r.final.energy < tau.energy
@@ -863,13 +872,24 @@ function run_propagate_through_earth_tests()
         @test r.final.pdg == mu.pdg
         @test dist(r.final) ≈ box atol=1e-3u"m"
 
-        # A muon that ranges out short of its box is killed: no final, no ν_μ.
+        # A muon that ranges out short of its box is absorbed: no final, no ν_μ.
         box = _lepton_box_length(at(13, 10.0u"GeV", 0.0u"m"), prof)
         mu = at(13, 10.0u"GeV", box + 5.0u"km")
         PP.set_random_seed(Int32(1))
         r = _charged_macrostep(mu, prof, END, prem, bvh, Random.MersenneTwister(1))
         @test r.final === nothing
         @test isempty(r.pushes)
+        @test r.ended == TamboSim.INJECTION_ABSORBED
+
+        # A lepton whose own ray crosses nothing (here: beyond the Earth, heading
+        # away from it) cannot reach its box: a trace mismatch, counted.
+        reset_propagation_anomalies!()
+        lost = Particle(ParticleType(15), 1e6u"GeV", 2.0e4u"km" * revd + END, revd)
+        r = _charged_macrostep(lost, prof, END, prem, bvh, Random.MersenneTwister(1))
+        @test r.final === nothing && isempty(r.pushes)
+        @test r.ended == TamboSim.INJECTION_TRACE_MISMATCH
+        @test propagation_anomalies() == Dict(:no_medium => 1)
+        reset_propagation_anomalies!()
     end
 
     @testset "Regenerated ν_τ follows the polarized τ-decay spectrum" begin
@@ -941,7 +961,7 @@ function run_propagate_through_earth_tests()
         @test any(isempty, finals_e)
         @test all(f -> all(q -> q.pdg == ParticleType(12), f), finals_e)
 
-        # Killed and ranged-out chains are ordinary culls, not anomalies.
+        # Killed and ranged-out chains are ordinary absorption, not anomalies.
         @test isempty(propagation_anomalies())
     end
 

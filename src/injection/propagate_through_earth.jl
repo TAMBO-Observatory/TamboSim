@@ -51,10 +51,12 @@ _note_anomaly!(kind::Symbol) =
 """
     propagation_anomalies() -> Dict{Symbol,Int}
 
-Counts of through-Earth chains dropped for a reason other than ordinary
-absorption, by kind, since the last `reset_propagation_anomalies!`. A healthy run
-leaves this empty; a nonzero `:segments_exhausted` points at geometry
-inconsistency between the injection trace and the per-lepton forward trace.
+Counts of through-Earth chains that ended in a rare corner of the transport, by
+kind, since the last `reset_propagation_anomalies!`: `:lepton_at_rest` (coded
+`INJECTION_ABSORBED`), and `:segments_exhausted` and `:no_medium` (coded
+`INJECTION_TRACE_MISMATCH`). A healthy run leaves this empty; a nonzero
+`:segments_exhausted` or `:no_medium` points at a disagreement about the geometry
+between the neutrino's trace and a charged lepton's own trace.
 """
 propagation_anomalies() = copy(_propagation_anomalies)
 
@@ -246,7 +248,7 @@ end
 # =============================================================================
 
 """
-    _neutrino_macrostep(p, prof, end_point, revd, trxs, rng) -> (final, pushes)
+    _neutrino_macrostep(p, prof, end_point, revd, trxs, rng) -> (final, pushes, ended)
 
 Advance a neutrino by one macro-step. At or past its stop ([`_neutrino_stop`](@ref))
 it is a final state as it stands. Otherwise draw the column depth to its next
@@ -254,7 +256,7 @@ interaction: if the stop comes first, move it to the stop, where it is a final
 state; else move it to the interaction point and interact once (a CC hands on its
 charged lepton, an NC the degraded neutrino, and a ν_e CC ends the chain).
 `final` is the neutrino at its stop, or `nothing`; `pushes` are the follow-on
-particles.
+particles; `ended` is `INJECTION_ABSORBED` when a ν_e CC ends the chain, else 0.
 """
 function _neutrino_macrostep(p::Particle{T}, prof, end_point, revd, trxs, rng) where {T}
     isfinite(ustrip(u"GeV", p.energy)) ||
@@ -265,7 +267,7 @@ function _neutrino_macrostep(p::Particle{T}, prof, end_point, revd, trxs, rng) w
     stop = _neutrino_stop(p, tr_p, prof)
 
     # 1. already at or past its stop -> exit as neutrino
-    Xrem <= stop && return (final = p, pushes = Particle{T}[])
+    Xrem <= stop && return (final = p, pushes = Particle{T}[], ended = 0)
 
     # 2. sample column-depth step to next interaction
     dX = _tr_column_depth(TR.get_proposed_depth_step(tr_p; rng = rng))
@@ -273,7 +275,7 @@ function _neutrino_macrostep(p::Particle{T}, prof, end_point, revd, trxs, rng) w
         # would reach its stop before interacting -> advance to the stop and exit
         e_edge = _e_of_Xcd(prof, stop)
         pos = e_edge * revd + end_point
-        return (final = Particle(p.pdg, p.energy, pos, p.direction), pushes = Particle{T}[])
+        return (final = Particle(p.pdg, p.energy, pos, p.direction), pushes = Particle{T}[], ended = 0)
     end
 
     # 3. interaction at the sampled depth
@@ -285,25 +287,30 @@ function _neutrino_macrostep(p::Particle{T}, prof, end_point, revd, trxs, rng) w
         # interact!(:CC) sets survived=false only for a ν_e CC: TauRunner marks the
         # electron partner dead (PROPOSAL absorbs electrons with no transport), so the
         # chain ends here with no final state.
-        tr_p.survived || return (final = nothing, pushes = Particle{T}[])
+        tr_p.survived || return (final = nothing, pushes = Particle{T}[], ended = INJECTION_ABSORBED)
         lepton = Particle(ParticleType(Int(tr_p.id)), _tr_energy(tr_p.energy), pos, p.direction)
-        return (final = nothing, pushes = Particle{T}[lepton])
+        return (final = nothing, pushes = Particle{T}[lepton], ended = 0)
     else
         TR.interact!(tr_p, :NC; rng = rng)
         nu = Particle(p.pdg, _tr_energy(tr_p.energy), pos, p.direction)
-        return (final = nothing, pushes = Particle{T}[nu])
+        return (final = nothing, pushes = Particle{T}[nu], ended = 0)
     end
 end
 
 """
-    _charged_macrostep(p, prof, end_point, prem, bvh, rng) -> (final, pushes)
+    _charged_macrostep(p, prof, end_point, prem, bvh, rng) -> (final, pushes, ended)
 
 Advance a charged lepton toward its box via bounded PROPOSAL transport. The box
-edge is [`_lepton_box_length`](@ref) back from END. Exit if already in the box (the lepton is a final state); else propagate
-to the box edge (`:reached_cap` → the lepton is a final state) or, if it decays en
-route, a tau spawns its regenerated ν_τ (polarized decay, drawn with `rng`: see
-[`_regenerated_tau_neutrino`](@ref)) while a muon is killed (the chain ends with no
-final state). `:no_medium` and `:exited` are culls; the latter is counted in
+edge is [`_lepton_box_length`](@ref) back from END. Exit if already in the box (the
+lepton is a final state); else propagate to the box edge (`:reached_cap` → the
+lepton is a final state) or, if it decays en route, a tau spawns its regenerated
+ν_τ (polarized decay, drawn with `rng`: see [`_regenerated_tau_neutrino`](@ref))
+while a muon is absorbed.
+
+`ended` is 0 unless the chain ends here with no final state: `INJECTION_ABSORBED`
+for a muon that decays (in practice, one that stops) and for a lepton made at rest,
+`INJECTION_TRACE_MISMATCH` when the lepton's own trace ends before its box
+(`:exited`) or crosses nothing (`:no_medium`). The last three are counted in
 [`propagation_anomalies`](@ref).
 """
 function _charged_macrostep(p::Particle{T}, prof, end_point, prem, bvh, rng) where {T}
@@ -311,7 +318,7 @@ function _charged_macrostep(p::Particle{T}, prof, end_point, prem, bvh, rng) whe
     box = _lepton_box_length(p, prof)
 
     e_p = _dist_from_end(end_point, p.position)
-    e_p <= box && return (final = p, pushes = Particle{T}[])   # already in its box
+    e_p <= box && return (final = p, pushes = Particle{T}[], ended = 0)   # already in its box
 
     max_dist = e_p - box                         # geometric distance to box edge
     _, _, _, final_state, stop_reason =
@@ -320,23 +327,26 @@ function _charged_macrostep(p::Particle{T}, prof, end_point, prem, bvh, rng) whe
     if stop_reason == :decayed
         if abspdg == 15
             # `final_state` is the τ at its decay point, with its energy there.
-            return (final = nothing, pushes = Particle{T}[_regenerated_tau_neutrino(final_state, rng)])
+            return (final = nothing, pushes = Particle{T}[_regenerated_tau_neutrino(final_state, rng)], ended = 0)
         else
-            # A muon that decays before its box is killed; we do not keep its ν_μ.
-            return (final = nothing, pushes = Particle{T}[])
+            # A muon that decays before its box (in practice: stops, and decays at
+            # rest) is absorbed; we do not keep its ν_μ.
+            return (final = nothing, pushes = Particle{T}[], ended = INJECTION_ABSORBED)
         end
     elseif stop_reason == :reached_cap
         # Reached the box edge -> this lepton is a final state.
-        return (final = final_state, pushes = Particle{T}[])
+        return (final = final_state, pushes = Particle{T}[], ended = 0)
     elseif stop_reason == :no_medium
-        # The lepton's forward ray crossed no medium (already in air/space): culled.
-        return (final = nothing, pushes = Particle{T}[])
+        # The lepton's own ray crosses nothing, although END lies ahead of it: its
+        # trace and the neutrino's disagree about the geometry. Cull and count.
+        _note_anomaly!(:no_medium)
+        return (final = nothing, pushes = Particle{T}[], ended = INJECTION_TRACE_MISMATCH)
     elseif stop_reason == :at_rest
         # Made at or near rest (a CC with y ≈ 1; see `_near_rest`): it decays (τ) or
         # stops (μ) where it is, and its products (≲ 1 GeV) can't make anything the
         # detector sees, so the chain ends here. Counted, like the culls.
         _note_anomaly!(:lepton_at_rest)
-        return (final = nothing, pushes = Particle{T}[])
+        return (final = nothing, pushes = Particle{T}[], ended = INJECTION_ABSORBED)
     else
         # :exited — the box edge precedes the ray exit by construction, and
         # `_run_proposal_segments` already forgives a sub-metre shortfall, so
@@ -344,7 +354,7 @@ function _charged_macrostep(p::Particle{T}, prof, end_point, prem, bvh, rng) whe
         # genuinely disagree about the geometry. Cull and count; see the anomaly
         # accounting note at the top of this file for why this is not an error.
         _note_anomaly!(:segments_exhausted)
-        return (final = nothing, pushes = Particle{T}[])
+        return (final = nothing, pushes = Particle{T}[], ended = INJECTION_TRACE_MISMATCH)
     end
 end
 
@@ -366,12 +376,13 @@ function _seed_event_rng(seed)
 end
 
 """
-    propagate_through_the_earth!(particle, prof, end_point, prem, bvh, rng) -> Vector{Particle}
+    propagate_through_the_earth!(particle, prof, end_point, prem, bvh, rng) -> (finals, ended)
 
 Propagate an injected neutrino from the Earth-entry point toward `end_point`
-(END), returning its final states: a neutrino that reached its stop without
-interacting, or a charged lepton that reached its box. A killed or absorbed
-chain contributes no final state.
+(END), returning its final states `finals`: a neutrino that reached its stop
+without interacting, or a charged lepton that reached its box. A chain that ends
+without one contributes no final state, and `ended` is the code of why
+(`INJECTION_ABSORBED` or `INJECTION_TRACE_MISMATCH`; 0 if no chain ended so).
 
 For the current leading chain this returns 0 or 1 final state; the caller
 (`_inject_neutrino_event_impl`) owns the NeutrinoInjection contract of a single
@@ -402,6 +413,7 @@ function propagate_through_the_earth!(
 
     stack = Particle{T}[particle]
     finals = Particle{T}[]
+    ended = 0
 
     iters = 0
     while !isempty(stack)
@@ -418,8 +430,9 @@ function propagate_through_the_earth!(
             _charged_macrostep(p, prof, end_point, prem, bvh, rng)
 
         result.final !== nothing && push!(finals, result.final)
+        result.ended == 0 || (ended = result.ended)
         append!(stack, result.pushes)
     end
 
-    return finals
+    return (finals = finals, ended = ended)
 end

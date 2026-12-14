@@ -132,9 +132,8 @@ function _chain_violations(steps, prof, end_point, revd)
         length(r.pushes) <= 1 || note("more than one follow-on particle")
         for q in out
             # On the injection ray, between END and the step's start, no energy gained.
-            # A regenerated ν_τ takes the direction of the τ at its decay point as
-            # PROPOSAL left it, so the chain can drift off the ray; the drift stays
-            # well under `tol`.
+            # (PROPOSAL places a lepton along its starting direction, so the chain
+            # stays on the ray up to rounding.)
             norm((q.position - (dist(q) * revd + end_point)).point) <= tol || note("left the ray")
             dist(q) <= dist(p) + tol || note("moved away from END")
             q.energy <= p.energy || note("gained energy")
@@ -471,6 +470,13 @@ function run_propagate_through_earth_tests()
             box = uconvert(u"g/cm^2", particle_rock_range(ParticleType(sign(pdg) * 13), E))
             @test _neutrino_stop(nu, nothing, prof) ≈ box rtol=1e-12
         end
+        # A ν_e stops at a fixed fraction of its interaction length.
+        for E in (1e5u"GeV", 1e8u"GeV")
+            nue = Particle(ParticleType(12), E, entry.position, entry.direction)
+            tr_e = TR.Particle(TR.ParticleType(12), ustrip(u"eV", E), 0.0, TamboSim._tr_xs[])
+            @test _neutrino_stop(nue, tr_e, prof) ≈
+                  TamboSim.NU_E_STOP_LAMBDA_FRACTION * TamboSim._interaction_column_depth(tr_e) rtol=1e-12
+        end
         # A muon box longer than the track puts the whole track inside the box.
         nu = Particle(ParticleType(14), 1e9u"GeV", entry.position, entry.direction)
         @test _neutrino_stop(nu, nothing, prof) > prof.Xcd_total
@@ -731,6 +737,21 @@ function run_propagate_through_earth_tests()
         # The lepton's clock starts at the vertex, whatever the neutrino's time.
         @test all(f -> f[1].time == 0.0u"s", forced)
 
+        # With a real σ_tot the vertex is drawn at attenuation depth m_N / σ_tot, so the
+        # same random state gives the same vertex through `_vertex_column_depth`.
+        for σ in (_total_cross_section(nu), 1e-29u"cm^2")
+            λ = uconvert(u"g/cm^2", TamboSim.ISOSCALAR_NUCLEON_MASS / σ)
+            f = force_interaction_vertex(nu, prof, END, cs, d_mid, Random.MersenneTwister(5);
+                                         eout, sigma_tot = σ)
+            x = _vertex_column_depth(f[2], λ, Random.MersenneTwister(5))
+            @test _dist_from_end(END, f[1].position) ≈ _e_of_Xcd(prof, x) rtol=1e-9
+        end
+        # A strongly absorbed neutrino (λ ≈ 6 % of the forced column depth) interacts
+        # mostly where it enters the forced region, at its stop.
+        strong = [force_interaction_vertex(nu, prof, END, cs, d_mid, rng; eout, sigma_tot = 1e-29u"cm^2")
+                  for _ in 1:2000]
+        @test count(f -> _dist_from_end(END, f[1].position) > stop_e / 2, strong) / 2000 > 0.9
+
         @test_throws ErrorException force_interaction_vertex(Particle(ParticleType(16), E, END, d_mid),
                                                              prof, END, cs, d_mid, rng; eout,
                                                              sigma_tot = 1e-40u"cm^2")
@@ -748,6 +769,45 @@ function run_propagate_through_earth_tests()
                                             sigma_tot = 1e-40u"cm^2") for _ in 1:500]
         @test all(f -> _dist_from_end(END, f[1].position) <= stop9 + 1e-6u"m", forced9)
         @test forced9[1][2] ≈ X9 rtol=1e-9
+    end
+
+    @testset "An injected forced point carries the cross sections it was drawn with" begin
+        # σ_tot places the vertex and sets the weight: it must be the stopped neutrino's
+        # own CC + NC cross section, never 0 (the linear fallback of old files).
+        trxs = TamboSim._tr_xs[]
+        Random.seed!(31)
+        n = 0
+        for _ in 1:2000
+            istate, cstate, fstate, wp = inject_neutrino_event(16, prem, bvh, cs, d_frame["detector_region"],
+                                                               as, pl, detector_props; tr_seed = rand(UInt32))
+            wp isa TamboSim.ForcedNeutrinoInteractionPoint || continue
+            n += 1
+            Eν = ustrip(u"eV", cstate.energy)
+            @test wp.sigma_tot > 0.0u"cm^2"
+            @test wp.sigma_tot ≈ _total_cross_section(cstate) rtol=1e-12
+            @test wp.sigma ≈ TamboSim._tr_area(TR.total_cross_section(trxs, Eν, TamboSim._nutype(cstate.pdg), :CC)) rtol=1e-12
+            @test wp.E == istate.energy
+            @test abs(Int(fstate.pdg)) == 15 && fstate.energy < cstate.energy
+            @test fstate.time == 0.0u"s"   # the lepton's clock starts at the vertex
+            n == 20 && break
+        end
+        @test n == 20
+    end
+
+    @testset "Neutrinos that stop below TauRunner's table are not forced" begin
+        low = UnitfulPowerLawSampler(1.0, 200.0u"GeV", 900.0u"GeV")
+        Random.seed!(77)
+        n_nu = 0
+        for _ in 1:300
+            _, cstate, fstate, wp = inject_neutrino_event(16, prem, bvh, cs, d_frame["detector_region"],
+                                                          as, low, detector_props; tr_seed = rand(UInt32))
+            isnan(ustrip(u"GeV", cstate.energy)) && continue
+            TamboSim._is_neutrino(cstate.pdg) || continue
+            n_nu += 1
+            @test wp === nothing
+            @test isnan(ustrip(u"GeV", fstate.energy))
+        end
+        @test n_nu > 50
     end
 
     @testset "Charged-lepton macrostep stops at its box edge" begin

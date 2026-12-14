@@ -209,8 +209,7 @@ function run_injection_regression_tests()
 
     # ---- Post-propagation regression (PROPOSAL lepton propagation) ----
     # Uses fewer events (1000) since PROPOSAL propagation is compute-intensive.
-    # Two-phase approach: run all injections first, then propagate, to avoid
-    # conflicts between TauRunner's internal PROPOSAL usage and init_proposal.
+    # Injection first, then propagation, in the order the pipeline runs them.
 
     # Phase 1: collect injection final states
     n_prop_events = 1000
@@ -231,9 +230,7 @@ function run_injection_regression_tests()
         end
     end
 
-    # Phase 2: initialize PROPOSAL and propagate
-    tables_path = get_tambosim_path() * "/resources/proposal_tables"
-    init_proposal(Dict("tablespath" => tables_path, "vcut" => 0.5))
+    # Phase 2: propagate, with the PROPOSAL setup made at the top of this file
 
     @testset "Post-propagation in-air fraction" begin
         # Re-baselined 2026-11-29 with the v1.1 pins of PROPOSAL and TauRunner, from 10 seeds
@@ -297,31 +294,28 @@ function run_injection_regression_tests()
     end
 
     # ---- Absorbed leptons leave no final state (ν_μ) ----
-    # A ν_μ that CC-converts deep in the Earth makes a muon that ranges out long
-    # before the detector. The through-Earth propagation ends that chain with no
-    # final state, so the event comes back as the NaN null particle, which
-    # inject_neutrinos! filters via its isnan(energy) gate. A muon that leaked back
-    # with a finite energy would be a spurious injection_final_state far underground.
+    # A ν_μ that CC-converts far from the detector makes a muon that ranges out on
+    # the way, and the through-Earth propagation ends that chain with no final
+    # state. The event comes back as the null particle, marked absorbed (not a
+    # geometry failure), and inject_neutrinos! drops it. A muon that leaked back
+    # with a finite energy would be a spurious final state far underground.
     #
-    # Two deterministic (global-seed, tr_seed) cases pin the contract. Large
-    # margins keep the boolean survived outcome robust to minor physics drift:
-    #   - seed 247: muon ranges out ~8900 km short of the detector → dropped (isnan)
-    #   - seed 176: muon reaches the detector with ~9 km of range to spare → kept
-    # If the chain kept the ranged-out muon, the "dead" case would return a finite
-    # muon and this would fail. If TauRunner / PROPOSAL change materially, the
-    # seeds may need refreshing: re-scan ν_μ injections for a large-margin
-    # absorbed case (range ≪ distance-to-detector) and a clearly-reaching case.
-    @testset "MuonNeutrinoInjection: survived-guard drops absorbed leptons" begin
+    # Two fixed (global seed, tr_seed) events pin the contract: one absorbed, one
+    # whose muon reaches the detector. If TauRunner or PROPOSAL change materially,
+    # the seeds may need refreshing.
+    @testset "MuonNeutrinoInjection: absorbed chains leave no final state" begin
         pl_munu = UnitfulPowerLawSampler(1.5, 3e5u"GeV", 1e9u"GeV")
 
-        # not-survived: muon ranges out far from the detector → guard returns null
+        # absorbed: the event had a valid trajectory, and its chain ended empty
         Random.seed!(247)
-        _, _, fstate_dead, _ = inject_neutrino_event(
+        istate_dead, _, fstate_dead, wp_dead = inject_neutrino_event(
             14, prem, bvh, cs, detector_region, as, pl_munu, detector_props; tr_seed=UInt32(100247)
         )
+        @test istate_dead.id == TamboSim.INJECTION_ERROR_RUNTIME
         @test isnan(fstate_dead.energy)
+        @test wp_dead === nothing
 
-        # survived: muon reaches the detector → finite muon final state
+        # reaches the detector: a finite muon final state
         Random.seed!(176)
         _, _, fstate_live, _ = inject_neutrino_event(
             14, prem, bvh, cs, detector_region, as, pl_munu, detector_props; tr_seed=UInt32(100176)

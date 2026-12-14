@@ -311,7 +311,7 @@ function run_injection_regression_tests()
         istate_dead, _, fstate_dead, wp_dead = inject_neutrino_event(
             14, prem, bvh, cs, detector_region, as, pl_munu, detector_props; tr_seed=UInt32(100247)
         )
-        @test istate_dead.id == TamboSim.INJECTION_ERROR_RUNTIME
+        @test istate_dead.id == TamboSim.INJECTION_ABSORBED
         @test isnan(fstate_dead.energy)
         @test wp_dead === nothing
 

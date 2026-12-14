@@ -35,6 +35,7 @@ function run_simulation_api_tests()
         test_inject_custom_prefix()
         test_inject_missing_nevent_errors()
         test_inject_ignores_xs_location()
+        test_inject_flavor_matches_strategy()
         test_inject_missing_strategy_errors()
         test_inject_unknown_strategy_errors()
         test_inject_dispatches_to_protons()
@@ -134,6 +135,26 @@ function test_inject_ignores_xs_location()
     config = merge(_injection_config(nevent=1),
                    Dict{String,Any}("xs_location" => "no/such/table.h5:none"))
     @test_logs (:warn, r"ignoring `xs_location`") match_mode=:any inject!(frames, config)
+end
+
+function test_inject_flavor_matches_strategy()
+    # NeutrinoInjection hands CORSIKA a τ's decay products, MuonNeutrinoInjection the
+    # muon itself: each runs one flavor, and says so before adding any frame.
+    frames = load_frames(GEOMETRY_PATH)
+    n_frames = length(frames)
+    msg(e) = sprint(showerror, e)
+    for (strategy, pdg) in (("NeutrinoInjection", 14), ("NeutrinoInjection", 12),
+                            ("MuonNeutrinoInjection", 16), ("MuonNeutrinoInjection", -12))
+        config = merge(_injection_config(nevent=1), Dict{String,Any}("strategy" => strategy, "pdg" => pdg))
+        err = try inject!(frames, config); nothing catch e; e end
+        @test err isa ErrorException
+        @test occursin("MuonNeutrinoInjection", msg(err)) && occursin("ν_e", msg(err))
+    end
+    @test length(frames) == n_frames
+    # Antineutrinos of the right flavor are fine.
+    config = merge(_injection_config(nevent=1), Dict{String,Any}("pdg" => -16))
+    inject!(frames, config)
+    @test length(frames) > n_frames
 end
 
 function test_inject_missing_strategy_errors()
@@ -279,8 +300,8 @@ function test_proposal_skips_below_rest_energy()
 
     # Replace one Q frame's injection_final_state with a sub-rest-energy
     # electron (0.1 MeV total energy < 0.511 MeV rest energy). The guard
-    # should skip it with a warning while leaving normal-energy frames
-    # propagated as usual.
+    # (`_near_rest`, shared with injection) should skip it with a warning
+    # while leaving normal-energy frames propagated as usual.
     target = first(q_frames)
     orig = target["injection_final_state"]
     target["injection_final_state"] = Particle(EMinus, 0.1u"MeV", orig.position, orig.direction)
@@ -293,7 +314,7 @@ function test_proposal_skips_below_rest_energy()
                                       "resources", "proposal_tables"),
     )
 
-    @test_logs (:warn, r"rest energy") match_mode=:any proposal_propagation!(frames, proposal_config)
+    @test_logs (:warn, r"too close to rest") match_mode=:any proposal_propagation!(frames, proposal_config)
 
     # The mutated low-energy Q frame must not gain proposal output keys.
     @test !haskey(target, "proposal_final_state")

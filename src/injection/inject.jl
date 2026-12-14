@@ -1,9 +1,12 @@
-# Error state codes for injection failures
+# Why an injected event has no final state, stored as the `id` of its null
+# initial state: the trajectory failed (-1 to -4), or the neutrino's chain through
+# the Earth ended without one (-5: absorbed, e.g. a muon that ranged out). Errors
+# in the transport itself are not codes: they stop the run.
 const INJECTION_ERROR_NO_VISIBLE_TRIANGLES = -1
 const INJECTION_ERROR_NO_INTERSECTIONS = -2
 const INJECTION_ERROR_AIR_ONLY = -3
 const INJECTION_ERROR_INSUFFICIENT_INTERSECTIONS = -4
-const INJECTION_ERROR_RUNTIME = -5
+const INJECTION_ABSORBED = -5
 
 """
     DetectorProperties{T}
@@ -195,7 +198,7 @@ function force_interaction_vertex(
     λ = sigma_tot > 0.0u"cm^2" ? uconvert(u"g/cm^2", ISOSCALAR_NUCLEON_MASS / sigma_tot) : Inf * u"g/cm^2"
     pdg_out = _charged_partner(close_state.pdg)
 
-    # The forced region: from the neutrino's stop to END, for every flavour.
+    # The forced region: from the neutrino's stop to END, for every flavor.
     forced_length = _dist_from_end(end_point, close_state.position)
     forced_length > 0.0u"m" ||
         error("force_interaction_vertex: the neutrino stopped at END; nothing left to force over")
@@ -336,13 +339,10 @@ function _inject_neutrino_event_impl(
         length(finals) > 1 &&
             error("_inject_neutrino_event_impl: propagate_through_the_earth! returned " *
                   "$(length(finals)) final states; NeutrinoInjection supports one")
-        # Empty (chain killed / absorbed / crossed no medium) -> null -> dropped below.
+        # No final state: the chain was absorbed (a ν_e CC, a muon that ranged out,
+        # a lepton made at rest) or culled (see `propagation_anomalies`).
         close_state = isempty(finals) ? Particle(T) : finals[1]
-
-        # Handle null particle from failed propagation
-        if isnan(close_state.energy)
-            return _create_null_neutrino_result(pdg, INJECTION_ERROR_RUNTIME, d, cs, T)
-        end
+        isnan(close_state.energy) && return _create_null_neutrino_result(pdg, INJECTION_ABSORBED, d, cs, T)
 
         theta, phi = cart_to_sph(d)
         area = sum(visible_areas)
@@ -796,6 +796,13 @@ function inject_neutrinos!(
     strategy = get(config, "strategy", "NeutrinoInjection")
     check_injection_config(config, strategy == "MuonNeutrinoInjection" ? strategy :
                                    "NeutrinoInjection")
+    # Each strategy hands its final lepton on in its own way: NeutrinoInjection sends
+    # the τ's decay products to CORSIKA, MuonNeutrinoInjection the muon itself.
+    flavor = strategy == "MuonNeutrinoInjection" ? 14 : 16
+    abs(Int(config["pdg"])) == flavor || error(
+        "inject_neutrinos!: strategy $(repr(strategy)) injects pdg ±$flavor, not $(config["pdg"]). " *
+        "Use \"NeutrinoInjection\" for ν_τ (±16) or \"MuonNeutrinoInjection\" for ν_μ (±14); " *
+        "no strategy injects ν_e yet.")
     haskey(config, "xs_location") && @warn "inject_neutrinos!: ignoring `xs_location`; " *
         "neutrino injection takes its cross sections from TauRunner. Remove it from the config."
     g_frame, m_frame, q_frames = _setup_injection(frames, config, prefix, "inject_neutrinos!")
@@ -813,6 +820,13 @@ function inject_neutrinos!(
     end
     is_proposal_available() ||
         error("inject_neutrinos!: PROPOSAL library not available; neutrino injection needs it")
+    # The τ and μ transport takes its cuts and cross sections from the last init_proposal.
+    ecut, vcut, cont = _config_cuts[]
+    xs = join(("$k: " * join(("$kk=$vv" for (kk, vv) in sort(collect(v); by = first)), ", ")
+               for (k, v) in sort(collect(_init_cross_sections[]); by = first)), "; ")
+    @info "inject_neutrinos!: PROPOSAL cross sections $xs; cuts ecut=$ecut, vcut=$vcut, " *
+          "continuous=$cont (deep leg: ecut=$(_DEEP_ECUT), vcut=$(_DEEP_VCUT))"
+    reset_propagation_anomalies!()
 
     prem            = g_frame["prem"]
     bvh             = g_frame["bvh"]
@@ -857,6 +871,11 @@ function inject_neutrinos!(
         end
         point === nothing || (frame["phase_space_point"] = point)
     end
+
+    anomalies = propagation_anomalies()
+    isempty(anomalies) ||
+        @warn "inject_neutrinos!: chains culled for a reason other than absorption " *
+              "(see `propagation_anomalies`)" anomalies
 end
 
 """

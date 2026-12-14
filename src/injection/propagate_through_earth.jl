@@ -225,15 +225,16 @@ in the forced region from there to END.
   - ν_μ -> the μ box at the full neutrino energy (the largest μ box it can make);
   - ν_e -> `NU_E_STOP_LAMBDA_FRACTION` of its interaction length.
 
-The ν_τ and ν_μ stops are capped at the track.
+A stop at or beyond the Earth entry means the whole track is inside it: the
+neutrino is handed on where it entered.
 """
 function _neutrino_stop(p::Particle, tr_p, prof)
     a = abs(Int(p.pdg))
     if a == 16
         tau_box = _Xcd_of_e(prof, _tau_box(_charged_partner(p.pdg), p.energy))
-        return min(tau_box, NU_TAU_STOP_MAX_LAMBDA_FRACTION * _interaction_column_depth(tr_p), prof.Xcd_total)
+        return min(tau_box, NU_TAU_STOP_MAX_LAMBDA_FRACTION * _interaction_column_depth(tr_p))
     elseif a == 14
-        return min(_muon_box(_charged_partner(p.pdg), p.energy), prof.Xcd_total)
+        return _muon_box(_charged_partner(p.pdg), p.energy)
     else
         return NU_E_STOP_LAMBDA_FRACTION * _interaction_column_depth(tr_p)
     end
@@ -381,6 +382,8 @@ explicit work stack: neutrino CC spawns a lepton, tau decay spawns a ν_τ
 showers, Glashow) that would return multiple final states.
 
 `prof` is the column-depth profile of the track ([`_build_column_depth_profile`](@ref)).
+A charged lepton made by an interaction starts at time zero and takes the time
+PROPOSAL gives it; neutrino times carry no meaning.
 Every draw is made with `rng`, and PROPOSAL's with its own RNG: seed both with
 [`_seed_event_rng`](@ref) for a reproducible chain.
 """

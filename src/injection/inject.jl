@@ -178,7 +178,8 @@ tile the track whatever box it uses: no overlap, and no gap between the
 neutrino's stop and the start of the forced region.
 
 `cd` is the column depth of the forced region and `density` the density at the
-vertex.
+vertex. The final state's time is zero: a lepton's clock starts at the
+interaction that makes it.
 """
 function force_interaction_vertex(
     close_state::Particle,
@@ -225,8 +226,8 @@ function _cc_interaction(close_state::Particle, rng::AbstractRNG, trxs = _tr_xs[
     sigma = _tr_area(TR.total_cross_section(trxs, E, nutype, :CC))
     TR.interact!(tr_p, :CC; rng)
     z = _lepton_energy_fraction(E, tr_p.energy)
-    # TauRunner's differential_cross_section is per unit lepton energy, dσ/dE_out;
-    # times E it is dσ/dz.
+    # TauRunner tabulates dσ/dz and its differential_cross_section returns the table
+    # divided by E (a dσ/dE_out); times E gives the table back.
     dsigma = _tr_area(E * TR.differential_cross_section(trxs, E, z, nutype, :CC))
     return sigma, _tr_energy(tr_p.energy), dsigma
 end
@@ -440,6 +441,10 @@ This function performs several steps:
     - `final_state`: The `Particle` state after interaction, or the `close_state` if it's a charged lepton.
     - `point`: A `PhaseSpacePoint` (forced-CC or upstream-converted) when the event
       succeeded, otherwise `nothing` (failed/below-threshold paths).
+
+A charged lepton's time counts from the interaction that made it (the forced
+vertex, or the last CC upstream), so `final_state.time` is its flight time since
+then. Neutrino times carry no meaning.
 """
 function inject_neutrino_event(
     pdg::Int,

@@ -46,7 +46,7 @@ NaN energies (seen up to ~1.3 % above for τ and ~4 % for μ). TauRunner sets a 
 energy with a 1 GeV floor, not the lepton mass, so a CC with y ≈ 1 can make such a τ.
 """
 _near_rest(p::Particle) =
-    p.energy < _NEAR_REST_FACTOR * uconvert(u"GeV", first(particle_parameters[p.pdg]) * speedoflight^2)
+    p.energy < _NEAR_REST_FACTOR * uconvert(u"GeV", particle_mass(p.pdg) * speedoflight^2)
 const _NEAR_REST_FACTOR = 1.1
 
 # A segment list and a caller-supplied `max_distance` are usually two independent
@@ -273,11 +273,9 @@ contain `inkey` and writing four new keys per event:
 - `inkey::String`: which Q-frame key carries the input lepton state.
   Default `"injection_final_state"`.
 
-Q frames whose `inkey` particle has total energy at or below the
-particle's rest energy (`particle_mass(pdg) * c²`) are skipped with a
-warning: PROPOSAL requires kinetic energy > 0. The threshold is
-per-PDG, so the same call can correctly handle electron, muon, and
-tau injections.
+Q frames whose `inkey` lepton is too close to rest for PROPOSAL (below
+1.1 × its rest energy; see `_near_rest`, the threshold injection uses too) are
+skipped with a warning.
 
 Q frames whose lepton's forward trajectory crosses no medium — it has
 already exited all PREM layers and the topography mesh (e.g. a very
@@ -313,9 +311,8 @@ function proposal_propagation!(
     @llama_showprogress "Propagating" for frame in q_frames
         haskey(frame, inkey) || continue
         final_state = frame[inkey]
-        rest_energy = particle_mass(final_state.pdg) * speedoflight^2
-        if final_state.energy <= rest_energy
-            @warn "Skipping Q frame: $(final_state.pdg) energy $(final_state.energy) ≤ rest energy $(rest_energy)" maxlog=5
+        if _near_rest(final_state)
+            @warn "Skipping Q frame: $(final_state.pdg) energy $(final_state.energy) is too close to rest for PROPOSAL" maxlog=5
             continue
         end
         ls, contls, decay_products, propped_state = proposal_propagate(

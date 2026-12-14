@@ -454,12 +454,14 @@ function run_propagate_through_earth_tests()
             @test λ(pdg, E) / 100 < prof.Xcd_total
             @test _neutrino_stop(nu, trp(pdg, E), prof) ≈ λ(pdg, E) / 100 rtol=1e-12
         end
-        # Both longer than the track: the whole track is inside the box.
+        # Both longer than the track: the stop lies at or beyond the Earth entry, so
+        # the whole track is inside it.
         short = _ColumnDepthProfile([0.0u"m", 1000.0u"m"], [0.0u"g/cm^2", 2.65e5u"g/cm^2"],
                                     [0.0u"g/cm^3", 2.65u"g/cm^3"], 1000.0u"m", 2.65e5u"g/cm^2")
         nu = Particle(ParticleType(16), 1e8u"GeV", entry.position, entry.direction)
         @test λ(16, 1e8u"GeV") / 100 > short.Xcd_total
-        @test _neutrino_stop(nu, trp(16, 1e8u"GeV"), short) == short.Xcd_total
+        @test _neutrino_stop(nu, trp(16, 1e8u"GeV"), short) >= short.Xcd_total
+        @test _e_of_Xcd(short, _neutrino_stop(nu, trp(16, 1e8u"GeV"), short)) == short.L_track
     end
 
     @testset "A muon neutrino stops at the muon box, not at its own box" begin
@@ -471,7 +473,8 @@ function run_propagate_through_earth_tests()
         end
         # A muon box longer than the track puts the whole track inside the box.
         nu = Particle(ParticleType(14), 1e9u"GeV", entry.position, entry.direction)
-        @test _neutrino_stop(nu, nothing, prof) == prof.Xcd_total
+        @test _neutrino_stop(nu, nothing, prof) > prof.Xcd_total
+        @test _e_of_Xcd(prof, _neutrino_stop(nu, nothing, prof)) == prof.L_track
     end
 
     @testset "The forced interaction uses the propagation's cross sections" begin
@@ -656,6 +659,10 @@ function run_propagate_through_earth_tests()
         END = first(ixs_mid).point
         revd = reverse(d_mid)
         pos = 1.0u"km" * revd + END                       # in the rock, 1 km before END
+        # One threshold, 1.1 × the rest energy, for injection and the propagation stage.
+        m_τ = uconvert(u"GeV", TamboSim.particle_mass(ParticleType(15)) * TamboSim.speedoflight^2)
+        @test TamboSim._near_rest(Particle(ParticleType(15), 1.09 * m_τ, pos, d_mid))
+        @test !TamboSim._near_rest(Particle(ParticleType(15), 1.11 * m_τ, pos, d_mid))
         for (pdg, E) in ((15, 1.0u"GeV"), (15, 1.7768u"GeV"), (15, 1.78u"GeV"),
                          (13, 0.1u"GeV"), (13, 0.107u"GeV"))
             p = Particle(ParticleType(pdg), E, pos, d_mid)
@@ -703,7 +710,7 @@ function run_propagate_through_earth_tests()
         tr_p = TR.Particle(TR.ParticleType(16), ustrip(u"eV", E), 0.0, TamboSim._tr_xs[])
         prof = _build_column_depth_profile(ixs_mid, prem, revd)
         stop_e = _e_of_Xcd(prof, _neutrino_stop(nu0, tr_p, prof))   # where the ν_τ stops: τ box at E_ν
-        nu = Particle(ParticleType(16), E, stop_e * revd + END, d_mid)
+        nu = Particle(ParticleType(16), E, stop_e * revd + END, d_mid, 1.0e-3u"s")
         eout = 0.5 * E
         box_out = particle_vacuum_range(ParticleType(15), eout)        # the τ box at E_out, forced before
         @test box_out < stop_e
@@ -721,6 +728,8 @@ function run_propagate_through_earth_tests()
         @test all(f -> f[2] == forced[1][2], forced)
         @test forced[1][2] ≈ _Xcd_of_e(prof, stop_e) rtol=1e-12
         @test all(f -> f[3] == _density_at(prof, _dist_from_end(END, f[1].position)), forced)
+        # The lepton's clock starts at the vertex, whatever the neutrino's time.
+        @test all(f -> f[1].time == 0.0u"s", forced)
 
         @test_throws ErrorException force_interaction_vertex(Particle(ParticleType(16), E, END, d_mid),
                                                              prof, END, cs, d_mid, rng; eout,

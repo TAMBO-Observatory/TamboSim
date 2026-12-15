@@ -9,17 +9,44 @@ function get_tambosim_path()
 end
 
 """
+    _with_git_repo(f, path) -> Any
+
+Return `f(repo)` for the git repository at `path`, or `nothing` if it cannot be
+opened or `f` throws. libgit2 refuses a repository owned by another user (git's
+`safe.directory` check), which is the usual case for a shared clone on a
+cluster, so the check is switched off while `f` runs and restored afterwards.
+`f` must only read: the check guards against running commands configured by
+the repository's owner, which libgit2 reads never do.
+"""
+function _with_git_repo(f, path::AbstractString)
+    LibGit2.ensure_initialized()
+    validate = Ref{Cint}(1)
+    ccall((:git_libgit2_opts, LibGit2.libgit2), Cint, (Cint, Ptr{Cint}...),
+          Cint(LibGit2.Consts.GET_OWNER_VALIDATION), validate)
+    ccall((:git_libgit2_opts, LibGit2.libgit2), Cint, (Cint, Cint...),
+          Cint(LibGit2.Consts.SET_OWNER_VALIDATION), Cint(0))
+    try
+        repo = LibGit2.GitRepo(path)
+        try
+            return f(repo)
+        finally
+            close(repo)
+        end
+    catch
+        return nothing
+    finally
+        ccall((:git_libgit2_opts, LibGit2.libgit2), Cint, (Cint, Cint...),
+              Cint(LibGit2.Consts.SET_OWNER_VALIDATION), validate[])
+    end
+end
+
+"""
     get_git_commit_hash(path=get_tambosim_path()) -> Union{String, Nothing}
 
 Retrieves the Git commit hash of the TamboSim repository at `path`.
 """
 function get_git_commit_hash(path::AbstractString=get_tambosim_path())::Union{String, Nothing}
-    try
-        repo = LibGit2.GitRepo(path)
-        return LibGit2.string(LibGit2.head_oid(repo))
-    catch
-        return nothing
-    end
+    return _with_git_repo(repo -> LibGit2.string(LibGit2.head_oid(repo)), path)
 end
 
 """
@@ -30,17 +57,12 @@ TamboSim repository, or `nothing` if no tag points at HEAD. Both lightweight
 and annotated tags are considered; the first match is returned.
 """
 function get_git_tag(path::AbstractString=get_tambosim_path())::Union{String, Nothing}
-    try
-        repo = LibGit2.GitRepo(path)
+    return _with_git_repo(path) do repo
         head = LibGit2.head_oid(repo)
         for name in LibGit2.tag_list(repo)
             commit = LibGit2.peel(LibGit2.GitCommit, LibGit2.GitObject(repo, name))
-            if LibGit2.GitHash(commit) == head
-                return name
-            end
+            LibGit2.GitHash(commit) == head && return name
         end
-        return nothing
-    catch
         return nothing
     end
 end
@@ -52,11 +74,7 @@ Returns `true` if the TamboSim repository working tree has uncommitted changes,
 `false` otherwise (including when the repository cannot be opened).
 """
 function is_git_dirty(path::AbstractString=get_tambosim_path())::Bool
-    try
-        return LibGit2.isdirty(LibGit2.GitRepo(path))
-    catch
-        return false
-    end
+    return something(_with_git_repo(LibGit2.isdirty, path), false)
 end
 
 """
@@ -69,26 +87,66 @@ function get_version_string()
 end
 
 """
+    _pkg_install_provenance(dir, deps) -> Dict{String,Any}
+
+How Pkg installed the TamboSim at `dir`, from its entry in `deps`
+(`Pkg.dependencies()` of the active environment): `"tree_hash"`, the
+manifest's `git-tree-sha1` of the installed source, and for a git dependency
+`"repo_rev"` and `"repo_url"`, the `rev` and `url` it was added with. All
+`nothing` for a checkout tracked by path (`Pkg.develop`, `[sources] path`), or
+when the active manifest does not describe the copy at `dir`.
+"""
+function _pkg_install_provenance(dir::AbstractString, deps)
+    out = Dict{String,Any}("tree_hash" => nothing, "repo_rev" => nothing, "repo_url" => nothing)
+    info = get(deps, Base.PkgId(TamboSim).uuid, nothing)
+    info === nothing && return out
+    # The active environment may not be the one TamboSim was loaded from.
+    src = info.source
+    (src isa AbstractString && isdir(src) && samefile(src, dir)) || return out
+    info.is_tracking_path && return out
+    info.tree_hash === nothing || (out["tree_hash"] = string(info.tree_hash))
+    if info.is_tracking_repo
+        out["repo_rev"] = info.git_revision
+        out["repo_url"] = info.git_source
+    end
+    return out
+end
+
+"""
     tambosim_provenance() -> Dict{String,Any}
 
-Returns the running TamboSim version for stamping into simulation output:
-`"version"` (from `Project.toml`), `"git_hash"`, `"git_tag"`, and `"dirty"`.
-The git fields describe the loaded package's directory (`pkgdir(TamboSim)`),
-not `TAMBOSIM_PATH`, and are `nothing` when it is not a git clone (e.g. a
-`Pkg.add` install). Each stage that stamps its config on the M frame
-also records this at `m["provenance"][prefix]["tambosim"]`, since stages often
-run in separate sessions and can run under different TamboSim versions.
+Returns the running TamboSim version for stamping into simulation output.
+`"version"` is from `Project.toml`. `"git_hash"`, `"git_tag"` and `"dirty"`
+describe the loaded package's directory (`pkgdir(TamboSim)`, not
+`TAMBOSIM_PATH`) when it is a git clone, including one owned by another user,
+and are `nothing` otherwise.
+
+A copy installed by Pkg has no `.git`; TamboSimProd loads TamboSim this way, as
+a `[sources]` git dependency. For one, `"tree_hash"` (the manifest's
+`git-tree-sha1`), `"repo_rev"` and `"repo_url"` identify the source instead
+(see [`_pkg_install_provenance`](@ref)); `git log --format='%H %T' | grep
+<tree_hash>` finds the commit with that tree. They are `nothing` for a clone
+tracked by path, whose commit is in `"git_hash"`.
+
+Each stage that stamps its config on the M frame also records this at
+`m["provenance"][prefix]["tambosim"]`, since stages often run in separate
+sessions and can run under different TamboSim versions.
 """
 function tambosim_provenance()::Dict{String,Any}
     pkgver = pkgversion(TamboSim)
     dir = pkgdir(TamboSim)
     hash = get_git_commit_hash(dir)
-    return Dict{String,Any}(
+    deps = try
+        Pkg.dependencies()
+    catch
+        Dict{Base.UUID,Any}()   # e.g. a manifest out of step with its project
+    end
+    return merge(Dict{String,Any}(
         "version"  => pkgver === nothing ? nothing : string(pkgver),
         "git_hash" => hash,
         "git_tag"  => get_git_tag(dir),
         "dirty"    => hash === nothing ? nothing : is_git_dirty(dir),
-    )
+    ), _pkg_install_provenance(dir, deps))
 end
 
 """

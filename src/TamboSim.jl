@@ -65,6 +65,7 @@ using JSON3
 using LibGit2
 using LinearAlgebra
 using Parquet2
+import Pkg
 using PrecompileTools
 using Printf: @sprintf
 using ProgressMeter

@@ -42,5 +42,10 @@ if !@isdefined(__TAMBOSIM_TEST_SETUP_LOADED__)
         @test p["git_hash"] isa String && length(p["git_hash"]) == 40
         @test p["git_hash"] == TamboSim.get_git_commit_hash(pkgdir(TamboSim))
         @test p["dirty"] isa Bool
+        # Tests load TamboSim by path (test/Project.toml) or as the active
+        # project itself (CI), so there is no Pkg install to describe.
+        @test p["tree_hash"] === nothing
+        @test p["repo_rev"] === nothing
+        @test p["repo_url"] === nothing
     end
 end

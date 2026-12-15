@@ -1108,17 +1108,21 @@ int main(int argc, char** argv) {
   // Record which CORSIKA and tambo_shower commits built this binary.  config.yaml
   // carries only CORSIKA's CMake project version, which every tambo/mesh commit
   // shares.  A dirty flag of "unknown" means the source tree was not readable
-  // at build time (see CORSIKA_SOURCE_DIR in CMakeLists.txt).
+  // at build time (see CORSIKA_SOURCE_DIR in CMakeLists.txt).  install_matches
+  // says whether the installed CORSIKA headers compiled here matched that
+  // checkout (see cmake/provenance.cmake).
   {
-    auto const dirtyNode = [](int dirty) {
-      return dirty < 0 ? YAML::Node("unknown") : YAML::Node(dirty == 1);
+    auto const flagNode = [](int flag) {
+      return flag < 0 ? YAML::Node("unknown") : YAML::Node(flag == 1);
     };
     YAML::Node prov;
     prov["corsika"]["git_hash"] = tambo_shower_provenance::corsika_git_hash;
-    prov["corsika"]["dirty"] = dirtyNode(tambo_shower_provenance::corsika_dirty);
+    prov["corsika"]["dirty"] = flagNode(tambo_shower_provenance::corsika_dirty);
+    prov["corsika"]["install_matches"] =
+        flagNode(tambo_shower_provenance::corsika_install_matches);
     prov["tambo_shower"]["git_hash"] = tambo_shower_provenance::tambo_shower_git_hash;
     prov["tambo_shower"]["dirty"] =
-        dirtyNode(tambo_shower_provenance::tambo_shower_dirty);
+        flagNode(tambo_shower_provenance::tambo_shower_dirty);
     std::ofstream provFile(
         (boost::filesystem::path(outFilename) / "provenance.yaml").string());
     provFile << prov << "\n";

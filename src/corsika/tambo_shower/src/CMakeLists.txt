@@ -46,6 +46,15 @@ else()
                   "CORSIKA commit as unknown. Pass -DCORSIKA_SOURCE_DIR=<checkout>.")
 endif()
 
+# tambo_shower compiles the CORSIKA headers in the install tree, while the
+# commit is read from the source checkout. provenance.cmake compares the two so
+# that an install left behind by a moved checkout is caught. A build tree
+# compiles the checkout's own headers, so there is no install to compare.
+set(CORSIKA_INCLUDE_DIR "")
+if(NOT EXISTS "${corsika_DIR}/CMakeCache.txt")
+  get_filename_component(CORSIKA_INCLUDE_DIR "${corsika_DIR}/../../../include" ABSOLUTE)
+endif()
+
 # A target with no output file runs on every build, so the recorded commits
 # follow the source trees even when CMake is not re-run.
 find_package(Git QUIET)
@@ -53,6 +62,7 @@ add_custom_target(tambo_shower_provenance
   COMMAND ${CMAKE_COMMAND}
           -DGIT_EXECUTABLE=${GIT_EXECUTABLE}
           -DCORSIKA_SOURCE_DIR=${CORSIKA_SOURCE_DIR}
+          -DCORSIKA_INCLUDE_DIR=${CORSIKA_INCLUDE_DIR}
           -DTAMBO_SHOWER_SOURCE_DIR=${CMAKE_CURRENT_SOURCE_DIR}
           -DTEMPLATE=${CMAKE_CURRENT_SOURCE_DIR}/cmake/provenance.cpp.in
           -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/generated/provenance.cpp

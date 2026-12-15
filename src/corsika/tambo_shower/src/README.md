@@ -104,7 +104,9 @@ is a build tree instead, it is read from that tree's `CMakeCache.txt`. Without
 it the build still succeeds, but showers record the CORSIKA commit as `unknown`.
 The commits are re-read on every `cmake --build`. The recorded CORSIKA commit is
 the checkout's HEAD, not what was installed, so after moving the checkout to a
-new commit, re-run `make install` before rebuilding `tambo_shower`.
+new commit, re-run `make install` before rebuilding `tambo_shower`. Each build
+also compares the installed CORSIKA headers with the checkout, warns if any
+differ, and records the result as `install_matches` in `provenance.yaml`.
 
 The `CMakeLists.txt` automatically detects the GCC runtime library directory
 from `${CMAKE_CXX_COMPILER}` and embeds it as an RPATH, so the binary runs
@@ -237,9 +239,11 @@ seed, timing), `site.toml` (a copy of the `--site-file` input) and
 `provenance.yaml` are written alongside the subdirectories. `provenance.yaml`
 records the git commit of the CORSIKA source and of TamboSim (for
 `tambo_shower` itself) that the binary was built from, each with a `dirty`
-flag for modified tracked files. `config.yaml`'s `version` field cannot serve
-this purpose: it is CORSIKA's CMake project version, shared by every
-`tambo/mesh` commit.
+flag for modified tracked files. The CORSIKA entry also has `install_matches`,
+which is `false` when the installed headers compiled into the binary differ
+from the checkout, and `unknown` when built against a CORSIKA build tree.
+`config.yaml`'s `version` field cannot serve this purpose: it is CORSIKA's CMake
+project version, shared by every `tambo/mesh` commit.
 
 ## Notes on the terrain mesh
 

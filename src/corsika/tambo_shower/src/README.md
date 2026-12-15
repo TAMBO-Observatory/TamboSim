@@ -84,6 +84,7 @@ mkdir -p build
 cmake -DCMAKE_TOOLCHAIN_FILE=${CONAN_DEPENDENCIES}/conan_toolchain.cmake \
       -DCMAKE_PREFIX_PATH=${CONAN_DEPENDENCIES} \
       -Dcorsika_DIR=${CORSIKA_PREFIX}/corsika-install/lib/cmake/corsika \
+      -DCORSIKA_SOURCE_DIR=${CORSIKA_PREFIX}/corsika \
       -DCMAKE_BUILD_TYPE=RelWithDebInfo \
       -DWITH_FLUKA=ON \
       -S . \
@@ -95,6 +96,15 @@ cmake --build build
 Drop `-DWITH_FLUKA=ON` if you compiled CORSIKA without FLUKA support. With
 FLUKA, `FLUPRO` and `FLUFOR` must be set in the environment at compile time
 (see Step 1.3). The resulting binary is `build/tambo_shower`.
+
+`CORSIKA_SOURCE_DIR` points at the CORSIKA checkout from Step 1, whose git
+commit each shower records in `provenance.yaml` (see Output). An install tree
+does not know where its source lives, so pass it explicitly; when `corsika_DIR`
+is a build tree instead, it is read from that tree's `CMakeCache.txt`. Without
+it the build still succeeds, but showers record the CORSIKA commit as `unknown`.
+The commits are re-read on every `cmake --build`. The recorded CORSIKA commit is
+the checkout's HEAD, not what was installed, so after moving the checkout to a
+new commit, re-run `make install` before rebuilding `tambo_shower`.
 
 The `CMakeLists.txt` automatically detects the GCC runtime library directory
 from `${CMAKE_CXX_COMPILER}` and embeds it as an RPATH, so the binary runs
@@ -223,8 +233,13 @@ Output is written to `<filename>/`, one subdirectory per writer:
   emits no parquet)
 
 A top-level `config.yaml` (run configuration), `summary.yaml` (shower count,
-seed, timing) and `site.toml` (a copy of the `--site-file` input) are written
-alongside the subdirectories.
+seed, timing), `site.toml` (a copy of the `--site-file` input) and
+`provenance.yaml` are written alongside the subdirectories. `provenance.yaml`
+records the git commit of the CORSIKA source and of TamboSim (for
+`tambo_shower` itself) that the binary was built from, each with a `dirty`
+flag for modified tracked files. `config.yaml`'s `version` field cannot serve
+this purpose: it is CORSIKA's CMake project version, shared by every
+`tambo/mesh` commit.
 
 ## Notes on the terrain mesh
 

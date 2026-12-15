@@ -202,6 +202,7 @@ function proposal_propagation!(
     g_frame = m_frame.g_frame
 
     m_frame[prefix] = config
+    _stamp_provenance!(m_frame, prefix)
     init_proposal(config)
 
     prem = g_frame["prem"]

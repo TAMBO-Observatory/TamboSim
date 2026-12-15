@@ -350,7 +350,8 @@ decay product) and `CosmicRayInjection` (one shower per primary).
 
 Steps performed in order:
 
-1. Stamps `config` onto the M frame at `m[prefix]`.
+1. Stamps `config` onto the M frame at `m[prefix]`, and the running TamboSim
+   version at `m["provenance"][prefix]`.
 2. Dumps `obs_surface.ply` and (optionally) `terrain.ply` under
    `base_outdir`.
 3. Enumerates jobs via [`plan_corsika_jobs`](@ref) — deterministic given
@@ -423,6 +424,7 @@ function corsika_run!(
     g_frame = m_frame.g_frame
     d_frame = m_frame.d_frame
     m_frame[prefix] = config
+    _stamp_provenance!(m_frame, prefix)
 
     if !haskey(config, "seed")
         @warn "Deciding seed via RNG and adding to configuration"

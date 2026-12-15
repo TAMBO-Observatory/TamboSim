@@ -9,13 +9,13 @@ function get_tambosim_path()
 end
 
 """
-    get_git_commit_hash() -> Union{String, Nothing}
+    get_git_commit_hash(path=get_tambosim_path()) -> Union{String, Nothing}
 
-Retrieves the Git commit hash of the TamboSim repository.
+Retrieves the Git commit hash of the TamboSim repository at `path`.
 """
-function get_git_commit_hash()::Union{String, Nothing}
+function get_git_commit_hash(path::AbstractString=get_tambosim_path())::Union{String, Nothing}
     try
-        repo = LibGit2.GitRepo(get_tambosim_path())
+        repo = LibGit2.GitRepo(path)
         return LibGit2.string(LibGit2.head_oid(repo))
     catch
         return nothing
@@ -23,15 +23,15 @@ function get_git_commit_hash()::Union{String, Nothing}
 end
 
 """
-    get_git_tag() -> Union{String, Nothing}
+    get_git_tag(path=get_tambosim_path()) -> Union{String, Nothing}
 
 Returns the name of a Git tag pointing at the current HEAD commit of the
 TamboSim repository, or `nothing` if no tag points at HEAD. Both lightweight
 and annotated tags are considered; the first match is returned.
 """
-function get_git_tag()::Union{String, Nothing}
+function get_git_tag(path::AbstractString=get_tambosim_path())::Union{String, Nothing}
     try
-        repo = LibGit2.GitRepo(get_tambosim_path())
+        repo = LibGit2.GitRepo(path)
         head = LibGit2.head_oid(repo)
         for name in LibGit2.tag_list(repo)
             commit = LibGit2.peel(LibGit2.GitCommit, LibGit2.GitObject(repo, name))
@@ -46,14 +46,14 @@ function get_git_tag()::Union{String, Nothing}
 end
 
 """
-    is_git_dirty() -> Bool
+    is_git_dirty(path=get_tambosim_path()) -> Bool
 
 Returns `true` if the TamboSim repository working tree has uncommitted changes,
 `false` otherwise (including when the repository cannot be opened).
 """
-function is_git_dirty()::Bool
+function is_git_dirty(path::AbstractString=get_tambosim_path())::Bool
     try
-        return LibGit2.isdirty(LibGit2.GitRepo(get_tambosim_path()))
+        return LibGit2.isdirty(LibGit2.GitRepo(path))
     catch
         return false
     end
@@ -66,6 +66,49 @@ Returns the TamboSim package version string as recorded in its `Project.toml`.
 """
 function get_version_string()
     string(pkgversion(TamboSim))
+end
+
+"""
+    tambosim_provenance() -> Dict{String,Any}
+
+Returns the running TamboSim version for stamping into simulation output:
+`"version"` (from `Project.toml`), `"git_hash"`, `"git_tag"`, and `"dirty"`.
+The git fields describe the loaded package's directory (`pkgdir(TamboSim)`),
+not `TAMBOSIM_PATH`, and are `nothing` when it is not a git clone (e.g. a
+`Pkg.add` install). Each stage that stamps its config on the M frame
+also records this at `m["provenance"][prefix]["tambosim"]`, since stages often
+run in separate sessions and can run under different TamboSim versions.
+"""
+function tambosim_provenance()::Dict{String,Any}
+    pkgver = pkgversion(TamboSim)
+    dir = pkgdir(TamboSim)
+    hash = get_git_commit_hash(dir)
+    return Dict{String,Any}(
+        "version"  => pkgver === nothing ? nothing : string(pkgver),
+        "git_hash" => hash,
+        "git_tag"  => get_git_tag(dir),
+        "dirty"    => hash === nothing ? nothing : is_git_dirty(dir),
+    )
+end
+
+"""
+    _stamp_provenance!(m_frame::Frame, prefix::String; extra...) -> Dict{String,Any}
+
+Record the running TamboSim version for the stage that stamps its config at
+`m_frame[prefix]`, under `m_frame["provenance"][prefix]["tambosim"]`. Keyword
+arguments add further entries alongside it (e.g. `corsika_build`). Kept apart
+from the config table so the caller's config dict is never modified.
+"""
+function _stamp_provenance!(m_frame::Frame, prefix::String; extra...)
+    prov = get!(m_frame.data, "provenance") do
+        Dict{String,Any}()
+    end
+    entry = Dict{String,Any}("tambosim" => tambosim_provenance())
+    for (k, v) in extra
+        entry[string(k)] = v
+    end
+    prov[prefix] = entry
+    return entry
 end
 
 """

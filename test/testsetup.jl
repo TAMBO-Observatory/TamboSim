@@ -34,4 +34,13 @@ if !@isdefined(__TAMBOSIM_TEST_SETUP_LOADED__)
     const edim = Unitful.𝐋^2 * Unitful.𝐌 * Unitful.𝐓^-2
     const mdim = Unitful.𝐌
     const speedoflight = 299_792_458.0u"m/s"
+
+    # Checks a `m["provenance"][prefix]["tambosim"]` stamp against the loaded
+    # package. Tests run from a git clone, so the git fields must be filled.
+    function check_tambosim_provenance(p)
+        @test p["version"] == string(pkgversion(TamboSim))
+        @test p["git_hash"] isa String && length(p["git_hash"]) == 40
+        @test p["git_hash"] == TamboSim.get_git_commit_hash(pkgdir(TamboSim))
+        @test p["dirty"] isa Bool
+    end
 end

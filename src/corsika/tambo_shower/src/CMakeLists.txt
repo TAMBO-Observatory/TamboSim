@@ -29,6 +29,44 @@ if(WITH_FLUKA)
   target_compile_definitions(tambo_shower PRIVATE WITH_FLUKA)
 endif()
 
+# Provenance: every shower records the CORSIKA and tambo_shower commits this
+# binary was built from (provenance.yaml). The CORSIKA source tree is read from
+# corsika_DIR's CMakeCache.txt when corsika_DIR is a build tree; an install
+# tree does not know its source, so pass -DCORSIKA_SOURCE_DIR then.
+set(CORSIKA_SOURCE_DIR "" CACHE PATH "CORSIKA 8 source checkout, for recording its git commit")
+if(NOT CORSIKA_SOURCE_DIR AND EXISTS "${corsika_DIR}/CMakeCache.txt")
+  load_cache("${corsika_DIR}" READ_WITH_PREFIX _c8_ corsika_SOURCE_DIR)
+  set(CORSIKA_SOURCE_DIR "${_c8_corsika_SOURCE_DIR}" CACHE PATH
+      "CORSIKA 8 source checkout, for recording its git commit" FORCE)
+endif()
+if(CORSIKA_SOURCE_DIR)
+  message(STATUS "Recording CORSIKA commit from: ${CORSIKA_SOURCE_DIR}")
+else()
+  message(WARNING "CORSIKA_SOURCE_DIR is not set, so showers will record the "
+                  "CORSIKA commit as unknown. Pass -DCORSIKA_SOURCE_DIR=<checkout>.")
+endif()
+
+# A target with no output file runs on every build, so the recorded commits
+# follow the source trees even when CMake is not re-run.
+find_package(Git QUIET)
+add_custom_target(tambo_shower_provenance
+  COMMAND ${CMAKE_COMMAND}
+          -DGIT_EXECUTABLE=${GIT_EXECUTABLE}
+          -DCORSIKA_SOURCE_DIR=${CORSIKA_SOURCE_DIR}
+          -DTAMBO_SHOWER_SOURCE_DIR=${CMAKE_CURRENT_SOURCE_DIR}
+          -DTEMPLATE=${CMAKE_CURRENT_SOURCE_DIR}/cmake/provenance.cpp.in
+          -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/generated/provenance.cpp
+          -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/provenance.cmake
+  BYPRODUCTS ${CMAKE_CURRENT_BINARY_DIR}/generated/provenance.cpp
+  COMMENT "Recording CORSIKA and tambo_shower git commits")
+# The commits go in their own small translation unit, so a new commit
+# recompiles that file and relinks, not tambo_shower.cpp.
+set_source_files_properties(${CMAKE_CURRENT_BINARY_DIR}/generated/provenance.cpp
+                            PROPERTIES GENERATED TRUE)
+target_sources(tambo_shower PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/generated/provenance.cpp)
+target_include_directories(tambo_shower PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+add_dependencies(tambo_shower tambo_shower_provenance)
+
 # Embed the GCC runtime lib directory so the binary runs without loading any
 # compiler module.  The path is derived from the compiler itself so it works
 # across different GCC module versions and installation prefixes.

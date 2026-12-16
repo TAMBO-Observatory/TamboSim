@@ -254,6 +254,8 @@ function test_muon_primary_injection()
     @test count(f -> haskey(f, "injection_initial_state"), q_frames) > 0
     @test frames.m_frames[end]["injection"]["pdg"] == 13
     @test frames.m_frames[end]["injection"]["altitude"] == 6.5
+    # The running TamboSim version is recorded beside the injection config.
+    check_tambosim_provenance(frames.m_frames[end]["provenance"]["injection"]["tambosim"])
 end
 
 function test_inject_cosmicrays_rejects_neutrinos()

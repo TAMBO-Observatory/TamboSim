@@ -6,7 +6,7 @@
 #
 # We run the algorithm live on the canonical Colca-valley geometry, which
 # ships without detector units placed. Each section corresponds to one
-# block of `build_detector_units` (see templates/2_create_detector.jl).
+# block of `place_detector_units` (see templates/2_create_detector.jl).
 #
 # For frame-container basics, see 1_frame_usage.jl.
 #

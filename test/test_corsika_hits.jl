@@ -96,11 +96,19 @@ function run_corsika_hits_tests()
             end
 
             cfg = Dict{String,Any}("note" => "test run")
+            cfg_before = deepcopy(cfg)
             read_corsika_hits!(frames, cfg)
 
             # M-frame provenance stamp under default prefix.
             @test haskey(m_frame, "corsika_hits")
             @test m_frame["corsika_hits"] === cfg
+
+            # TamboSim version and shower builds recorded beside the config,
+            # without modifying it. These showers predate provenance.yaml.
+            prov = m_frame["provenance"]["corsika_hits"]
+            check_tambosim_provenance(prov["tambosim"])
+            @test prov["corsika_build"] == Any["unknown"]
+            @test cfg == cfg_before
 
             for q in qs
                 @test haskey(q, "corsika_hits")
@@ -150,6 +158,89 @@ function run_corsika_hits_tests()
             # wrong-typed value (caught by the per-frame checks above).
             @test all(==(lengths[1]), lengths)
             @info "read_corsika_hits! threaded test ran on $(Threads.nthreads()) threads"
+        end
+    end
+
+    @testset "collects distinct tambo_shower builds from provenance.yaml" begin
+        build(hash) = """
+            corsika:
+              git_hash: $hash
+              dirty: false
+            tambo_shower:
+              git_hash: abc123
+              dirty: unknown
+            """
+        frames, m_frame, qs = _hits_frames(n_q=2)
+        mktempdir() do base
+            for (i, q) in enumerate(qs)
+                _, shower_dirs = _make_event_dir!(base, i, parquet_path; n_showers=2)
+                q["corsika_directories"] = shower_dirs
+                for sd in shower_dirs
+                    write(joinpath(sd, "provenance.yaml"), build("c8aaa"))
+                end
+            end
+
+            # One build across all four showers: recorded once, parsed.
+            read_corsika_hits!(frames)
+            builds = m_frame["provenance"]["corsika_hits"]["corsika_build"]
+            @test length(builds) == 1
+            @test builds[1]["corsika"]["git_hash"] == "c8aaa"
+            @test builds[1]["corsika"]["dirty"] === false
+            @test builds[1]["tambo_shower"]["dirty"] == "unknown"
+
+            # A second build plus a shower without the file: all three kept, with a warning.
+            write(joinpath(qs[2]["corsika_directories"][1], "provenance.yaml"), build("c8bbb"))
+            rm(joinpath(qs[2]["corsika_directories"][2], "provenance.yaml"))
+            @test_logs (:warn, r"more than one tambo_shower build") match_mode=:any read_corsika_hits!(frames)
+            builds = m_frame["provenance"]["corsika_hits"]["corsika_build"]
+            @test length(builds) == 3
+            @test Set(b["corsika"]["git_hash"] for b in builds if b isa Dict) == Set(["c8aaa", "c8bbb"])
+            @test "unknown" in builds
+        end
+    end
+
+    @testset "provenance: incomplete showers skipped, bad files kept as unreadable" begin
+        good = "corsika:\n  git_hash: c8aaa\n  dirty: false\n"
+        frames, m_frame, qs = _hits_frames(n_q=1)
+        mktempdir() do base
+            _, shower_dirs = _make_event_dir!(base, 1, parquet_path; n_showers=3)
+            qs[1]["corsika_directories"] = shower_dirs
+            foreach(sd -> write(joinpath(sd, "provenance.yaml"), good), shower_dirs)
+
+            # A job that died before finishing has no summary.yaml and no
+            # provenance.yaml. It must not count as an "unknown" older build.
+            rm(joinpath(shower_dirs[3], "particles", "summary.yaml"))
+            rm(joinpath(shower_dirs[3], "provenance.yaml"))
+            read_corsika_hits!(frames)
+            builds = m_frame["provenance"]["corsika_hits"]["corsika_build"]
+            @test length(builds) == 1
+            @test builds[1]["corsika"]["git_hash"] == "c8aaa"
+
+            # Empty (e.g. a write cut short by a quota) or corrupt files are
+            # recorded as "unreadable" instead of aborting the read.
+            write(joinpath(shower_dirs[1], "provenance.yaml"), "")
+            write(joinpath(shower_dirs[2], "provenance.yaml"), "corsika: [unclosed\n")
+            read_corsika_hits!(frames)
+            @test m_frame["provenance"]["corsika_hits"]["corsika_build"] == Any["unreadable"]
+            @test haskey(qs[1], "corsika_hits")
+        end
+    end
+
+    @testset "provenance survives save_frames / load_frames" begin
+        frames, m_frame, qs = _hits_frames(n_q=1)
+        mktempdir() do base
+            _, shower_dirs = _make_event_dir!(base, 1, parquet_path; n_showers=2)
+            qs[1]["corsika_directories"] = shower_dirs
+            write(joinpath(shower_dirs[1], "provenance.yaml"),
+                  "corsika:\n  git_hash: c8aaa\n  dirty: unknown\n")
+            read_corsika_hits!(frames)  # one Dict build plus one "unknown"
+
+            path = joinpath(base, "frames.jld2")
+            save_frames(path, frames)
+            loaded = load_frames(path)
+            prov = loaded.m_frames[end]["provenance"]["corsika_hits"]
+            @test prov == m_frame["provenance"]["corsika_hits"]
+            @test prov["tambosim"]["git_hash"] isa String
         end
     end
 

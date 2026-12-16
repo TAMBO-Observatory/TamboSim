@@ -562,6 +562,7 @@ function _setup_injection(frames::TamboFrames, config::Dict, prefix::String, fna
     end
     config_with_hash = merge(config, Dict("geometry_hash" => UInt(g_frame["geometry_hash"])))
     m_frame = Frame('M', Dict{String,Any}(prefix => config_with_hash), m_parents)
+    _stamp_provenance!(m_frame, prefix)
     push!(frames, m_frame)
     q_parents = Dict{Char,Frame}('M' => m_frame)
     for s in ('G', 'C', 'D')

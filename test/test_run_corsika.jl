@@ -398,6 +398,7 @@ function test_collect_jobs_stamping(frames)
     m = _get_last_frame(frames, 'M')
     @test haskey(m, "corsika")
     @test m["corsika"] === cfg
+    check_tambosim_provenance(m["provenance"]["corsika"]["tambosim"])
 
     n_with_paths = count(f -> haskey(f, "corsika_directories"), frames.q_frames)
     @test n_with_paths > 0

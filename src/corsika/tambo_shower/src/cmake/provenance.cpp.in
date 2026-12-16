@@ -1,0 +1,10 @@
+// Generated at build time by cmake/provenance.cmake. Do not edit.
+#include "provenance.hpp"
+
+namespace tambo_shower_provenance {
+  char const* const corsika_git_hash = "@CORSIKA_HASH@";
+  int const corsika_dirty = @CORSIKA_DIRTY@;
+  int const corsika_install_matches = @CORSIKA_INSTALL_MATCHES@;
+  char const* const tambo_shower_git_hash = "@TAMBO_SHOWER_HASH@";
+  int const tambo_shower_dirty = @TAMBO_SHOWER_DIRTY@;
+} // namespace tambo_shower_provenance

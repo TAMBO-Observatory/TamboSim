@@ -244,7 +244,15 @@ function generate_config(
         tmp, io = mktemp(tempdir())
         write(io, json)
         close(io)
-        mv(tmp, config_path; force = true)
+        chmod(tmp, 0o644)   # mktemp makes it 0600; other users' jobs on the node read it too
+        # Before Julia 1.12, `mv(...; force = true)` deletes an existing destination
+        # before renaming, so a job could find the file missing in between; a plain
+        # rename replaces it atomically.
+        if VERSION < v"1.12"
+            Base.Filesystem.rename(tmp, config_path)
+        else
+            mv(tmp, config_path; force = true)
+        end
     end
     return config_path
 end

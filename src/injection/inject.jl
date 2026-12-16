@@ -210,7 +210,7 @@ The forced region is the rest of the track, from where the neutrino stopped
 (`close_state.position`) to END (`end_point`), and its column depth is read from
 the track's profile `prof`, the one the neutrino was transported over. The stop
 is decided in one place, `_neutrino_stop`, so natural transport and the forcing
-tile the track whatever box it uses: no overlap, and no gap between the
+tile the track wherever the stop falls: no overlap, and no gap between the
 neutrino's stop and the start of the forced region.
 
 `cd` is the column depth of the forced region and `density` the density at the

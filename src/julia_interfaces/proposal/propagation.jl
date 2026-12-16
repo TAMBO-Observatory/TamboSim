@@ -64,7 +64,7 @@ the cuts of `init_proposal`'s config, or the deep leg's coarse cuts if `deep`
 (see [`_propagator`](@ref)).
 
 If `max_distance` (a length) is given, propagation stops once the cumulative
-propagated distance reaches it — the trajectory's detector-side box edge.
+propagated distance reaches it — in injection, the edge of the lepton's box.
 `stop_reason` is one of:
 
 - `:decayed`      — PROPOSAL reported a decay; `secondaries` holds the products.
@@ -111,7 +111,7 @@ function _run_proposal_segments(
     stop_reason = :no_medium   # no segments crossed (loop body never runs)
 
     for (idx, (l, medium)) in enumerate(zip(lengths, media))
-        # Under a distance cap, the box edge may fall inside this segment.
+        # Under a distance cap, the cap may fall inside this segment.
         seg_len = l
         capped_here = false
         if max_distance !== nothing

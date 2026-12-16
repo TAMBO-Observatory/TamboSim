@@ -201,6 +201,7 @@ rm -rf output_dir
 | `--emcut` | Min kinetic energy of photons/electrons/positrons (GeV) | 10 |
 | `--gammacut` | Min kinetic energy of photons (GeV); overrides `--emcut` for photons only | same as `--emcut` |
 | `--hadcut` | Min kinetic energy of hadrons (GeV) | 1 |
+| `--pi0cut` | Min kinetic energy of π⁰ (GeV); overrides `--hadcut` for π⁰ only, so a π⁰ below `--hadcut` can still decay to γγ; minimum 1e-6 (1 keV), in effect "always decay" | same as `--hadcut` |
 | `--mucut` | Min kinetic energy of muons (GeV) | 10 |
 | `--taucut` | Min kinetic energy of tau leptons (GeV) | 10 |
 | `-M` | High-energy hadronic model (SIBYLL-2.3d, QGSJet-II.04, QGSJet-III, EPOS-LHC, EPOS-LHC-R, Pythia8) | SIBYLL-2.3d |

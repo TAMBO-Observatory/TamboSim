@@ -780,6 +780,15 @@ int main(int argc, char** argv) {
       ->default_val(1.0)
       ->check(CLI::Range(0.02, 1.e13))
       ->group("Config");
+  // No 0.02 GeV floor as on --hadcut: a pi0 decays (c*tau ~ 25 nm) before it can be
+  // tracked or interact. The 1e-6 GeV floor keeps zero-momentum pi0 (UrQMD emits
+  // secondaries with Ekin == 0) cut, since they would take a zero-length step with NaN
+  // time and pass NaN position and time to their decay photons.
+  app.add_option("--pi0cut",
+                 "Min. kin. energy of pi0 (GeV); overrides --hadcut for pi0 only. "
+                 "Default: same as --hadcut")
+      ->check(CLI::Range(1e-6, 1.e13))
+      ->group("Config");
   app.add_option("--mucut", "Min. kin. energy of muons (GeV)")
       ->default_val(10.0)
       ->check(CLI::Range(1e-6, 1.e13))
@@ -1206,7 +1215,19 @@ int main(int argc, char** argv) {
   // continuous losses.
   ParticleCut<SubWriter<decltype(dEdX)>> cut(emcut, gammacut, hadcut, mucut, taucut,
                                              !track_neutrinos, dEdX);
+  // The constructor gives every hadron, pi0 included, hadcut. ParticleCut looks the
+  // threshold up per species in CORSIKA's global table, so overriding the pi0 entry
+  // after construction changes the cut for pi0 alone. The cut acts on new secondaries
+  // and after each step, before the decay check, so a pi0 below hadcut would be dropped
+  // undecayed and its two photons lost.
+  if (app["--pi0cut"]->count()) {
+    HEPEnergyType const pi0cut = 1_GeV * app["--pi0cut"]->as<double>();
+    set_kinetic_energy_propagation_threshold(Code::Pi0, pi0cut);
+    CORSIKA_LOG_INFO("pi0 kinetic-energy cut: {} GeV (hadrons: {} GeV)", pi0cut / 1_GeV,
+                     hadcut / 1_GeV);
+  }
 
+  // pi0cut is left out: these are PROPOSAL's production thresholds for e+-/gamma/mu/tau.
   auto const prod_threshold = std::min({emcut, gammacut, hadcut, mucut, taucut});
   set_energy_production_threshold(Code::Electron, prod_threshold);
   set_energy_production_threshold(Code::Positron, prod_threshold);

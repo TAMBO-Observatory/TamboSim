@@ -10,9 +10,6 @@ Tests for the top-level simulation API:
 
 const GEOMETRY_PATH = joinpath(get(ENV, "TAMBOSIM_PATH", joinpath(@__DIR__, "..")),
                                "resources", "geometry", "colca_valley_3000.jld2")
-const XS_PATH = joinpath(get(ENV, "TAMBOSIM_PATH", joinpath(@__DIR__, "..")),
-                         "resources", "cross_section_tables",
-                         "cross_sections.h5:CSMS_nutau")
 
 function _injection_config(; nevent=10)
     Dict{String,Any}(
@@ -27,7 +24,6 @@ function _injection_config(; nevent=10)
         "thetamax"    => 117.0,
         "phimin"      => 90.0,
         "phimax"      => 290.0,
-        "xs_location" => XS_PATH,
     )
 end
 
@@ -38,6 +34,7 @@ function run_simulation_api_tests()
         test_inject_q_frame_parents()
         test_inject_custom_prefix()
         test_inject_missing_nevent_errors()
+        test_inject_ignores_xs_location()
         test_inject_missing_strategy_errors()
         test_inject_unknown_strategy_errors()
         test_inject_dispatches_to_protons()
@@ -128,6 +125,15 @@ function test_inject_missing_nevent_errors()
     frames = load_frames(GEOMETRY_PATH)
     bad_config = Dict{String,Any}("strategy" => "NeutrinoInjection", "pdg" => 16)
     @test_throws ErrorException inject!(frames, bad_config)
+end
+
+function test_inject_ignores_xs_location()
+    # Injection takes its cross sections from TauRunner; old configs that still
+    # name a table get a warning, and the table is never opened.
+    frames = load_frames(GEOMETRY_PATH)
+    config = merge(_injection_config(nevent=1),
+                   Dict{String,Any}("xs_location" => "no/such/table.h5:none"))
+    @test_logs (:warn, r"ignoring `xs_location`") match_mode=:any inject!(frames, config)
 end
 
 function test_inject_missing_strategy_errors()
@@ -426,11 +432,11 @@ function test_relativize_nested_dict()
     pkg_root = get_tambosim_path()
     d = Dict{String,Any}(
         "injection" => Dict{String,Any}(
-            "xs_location" => "_TAMBOSIM_PATH_/resources/xs.h5"
+            "tablespath" => "_TAMBOSIM_PATH_/resources/proposal_tables"
         )
     )
     relativize!(d)
-    @test d["injection"]["xs_location"] == "$pkg_root/resources/xs.h5"
+    @test d["injection"]["tablespath"] == "$pkg_root/resources/proposal_tables"
 end
 
 function test_relativize_non_string_value_untouched()

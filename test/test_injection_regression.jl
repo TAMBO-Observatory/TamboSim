@@ -9,11 +9,11 @@ key statistical properties remain consistent across code changes:
 - Fraction of events where the injection final state is in air
 
 Uses fixed random seeds for deterministic reproducibility.
-Requires HDF5 geometry and cross-section data files.
+Requires the committed Colca geometry.
 """
 
 import TamboSim: UnitfulPowerLawSampler, UniformAngularSampler, CoordinateSystem,
-              precompute_detector_properties, inject_neutrino_event, CrossSection,
+              precompute_detector_properties, inject_neutrino_event,
               init_proposal, proposal_propagate, is_proposal_available
 
 """
@@ -31,7 +31,7 @@ function isinair(particle, prem, bvh)
     return length(intersect_all(prem, bvh, ray)) == 0
 end
 
-function run_injection(prem, bvh, cs, detector_region, xs, detector_props, as, gamma, n_events, seed)
+function run_injection(prem, bvh, cs, detector_region, detector_props, as, gamma, n_events, seed)
     pl = UnitfulPowerLawSampler(gamma, 3e5u"GeV", 1e9u"GeV")
     Random.seed!(seed)
 
@@ -41,7 +41,7 @@ function run_injection(prem, bvh, cs, detector_region, xs, detector_props, as, g
 
     for i in 1:n_events
         tr_seed = rand(UInt32)
-        istate, cstate, fstate, wp = inject_neutrino_event(16, prem, bvh, cs, detector_region, as, pl, xs, detector_props; tr_seed=tr_seed)
+        istate, cstate, fstate, wp = inject_neutrino_event(16, prem, bvh, cs, detector_region, as, pl, detector_props; tr_seed=tr_seed)
         e_val = ustrip(u"GeV", istate.energy)
         if !isnan(e_val)
             push!(initial_energies, e_val)
@@ -70,7 +70,6 @@ end
 
 function run_injection_regression_tests()
     geometry_path = get_tambosim_path() * "/resources/geometry/colca_valley_3000.jld2"
-    xs_path = get_tambosim_path() * "/resources/cross_section_tables/cross_sections.h5:CSMS_nutau"
 
     frames_geo = load_frames(geometry_path)
     g_frame = TamboSim._get_last_frame(frames_geo, 'G')
@@ -81,7 +80,6 @@ function run_injection_regression_tests()
     topography      = g_frame["topography"]
     detector_region = d_frame["detector_region"]
 
-    xs = CrossSection(xs_path)
     detector_props = precompute_detector_properties(topography, detector_region)
     as = UniformAngularSampler(deg2rad(0.0), deg2rad(117.0), deg2rad(90.0), deg2rad(290.0))
 
@@ -99,7 +97,7 @@ function run_injection_regression_tests()
         tr_seed = UInt32(3723491101)
 
         istate, cstate, fstate, wp = inject_neutrino_event(
-            16, prem, bvh, cs, detector_region, as, pl, xs, detector_props; tr_seed=tr_seed
+            16, prem, bvh, cs, detector_region, as, pl, detector_props; tr_seed=tr_seed
         )
 
         # Injection must succeed
@@ -134,7 +132,7 @@ function run_injection_regression_tests()
         # Reproducibility: same seeds must give identical results
         Random.seed!(3)
         istate2, cstate2, fstate2, wp2 = inject_neutrino_event(
-            16, prem, bvh, cs, detector_region, as, pl, xs, detector_props; tr_seed=tr_seed
+            16, prem, bvh, cs, detector_region, as, pl, detector_props; tr_seed=tr_seed
         )
         @test istate2.energy == istate.energy
         @test fstate2.energy == fstate.energy
@@ -152,8 +150,8 @@ function run_injection_regression_tests()
     seed = 925
 
     # Run both gammas once, reuse results across testsets
-    r1 = run_injection(prem, bvh, cs, detector_region, xs, detector_props, as, 1.0, n_events, seed)
-    r2 = run_injection(prem, bvh, cs, detector_region, xs, detector_props, as, 2.0, n_events, seed)
+    r1 = run_injection(prem, bvh, cs, detector_region, detector_props, as, 1.0, n_events, seed)
+    r2 = run_injection(prem, bvh, cs, detector_region, detector_props, as, 2.0, n_events, seed)
 
     # ---- Gamma = 1.0 (flat spectrum) ----
     @testset "Injection gamma=1.0" begin
@@ -163,10 +161,9 @@ function run_injection_regression_tests()
         # 7.228 ± 0.02 was one seed's draw, ~1σ wide, and tripped on any RNG change).
         @test isapprox(r1.mean_log_e, 7.239, atol=0.05)
         @test isapprox(r1.frac_successful, 0.418, atol=0.02)
-        # Decimated mesh has gaps so more taus exit in air than with the full mesh.
-        # Almost all of these are forced vertices in segments compute_density reads as
-        # rock; forcing over the rest of the track from the neutrino's stop (deeper than
-        # the τ box at E_out) raised it from 0.081 to 0.090 (10-seed means, sd 0.003).
+        # Decimated mesh has gaps, so more taus exit in air than with the full mesh:
+        # almost all of these are forced vertices in segments compute_density reads
+        # as rock. 10-seed mean 0.090, seed-to-seed sd 0.003.
         @test isapprox(r1.frac_in_air, 0.090, atol=0.01)
     end
 
@@ -175,7 +172,7 @@ function run_injection_regression_tests()
         # Analytic <log10 E> for E^-2 on [3e5, 1e9] GeV is 5.9104 (sd 0.430, σ = 0.007).
         @test isapprox(r2.mean_log_e, 5.910, atol=0.02)
         @test isapprox(r2.frac_successful, 0.419, atol=0.02)
-        # 0.060 → 0.071 with the forcing over the rest of the track (see γ = 1).
+        # 10-seed mean 0.071 (see γ = 1).
         @test isapprox(r2.frac_in_air, 0.071, atol=0.01)
     end
 
@@ -208,7 +205,7 @@ function run_injection_regression_tests()
         Random.seed!(prop_seed)
         for i in 1:n_prop_events
             tr_seed = rand(UInt32)
-            istate, cstate, fstate, wp = inject_neutrino_event(16, prem, bvh, cs, detector_region, as, pl, xs, detector_props; tr_seed=tr_seed)
+            istate, cstate, fstate, wp = inject_neutrino_event(16, prem, bvh, cs, detector_region, as, pl, detector_props; tr_seed=tr_seed)
             if !isnan(fstate.energy)
                 push!(fstates, fstate)
             end
@@ -280,19 +277,19 @@ function run_injection_regression_tests()
         @test frac_decayed > 0.9
     end
 
-    # ---- taurunner_interface survived-guard contract (ν_μ) ----
-    # taurunner_interface drops leptons TauRunner marks absorbed (survived=false):
-    # it returns the NaN null particle, which inject_neutrinos! filters via its
-    # isnan(energy) gate. Without the guard, a ν_μ that CC-converts deep in the
-    # Earth yields a muon that ranges out (survived=false) but leaks back with a
-    # finite energy as a spurious injection_final_state far underground.
+    # ---- Absorbed leptons leave no final state (ν_μ) ----
+    # A ν_μ that CC-converts deep in the Earth makes a muon that ranges out long
+    # before the detector. The through-Earth propagation ends that chain with no
+    # final state, so the event comes back as the NaN null particle, which
+    # inject_neutrinos! filters via its isnan(energy) gate. A muon that leaked back
+    # with a finite energy would be a spurious injection_final_state far underground.
     #
     # Two deterministic (global-seed, tr_seed) cases pin the contract. Large
     # margins keep the boolean survived outcome robust to minor physics drift:
     #   - seed 247: muon ranges out ~8900 km short of the detector → dropped (isnan)
     #   - seed 176: muon reaches the detector with ~9 km of range to spare → kept
-    # Remove the guard and the "dead" case returns a finite muon → this fails.
-    # If TauRunner / PROPOSAL change materially (both are pinned to `master`), the
+    # If the chain kept the ranged-out muon, the "dead" case would return a finite
+    # muon and this would fail. If TauRunner / PROPOSAL change materially, the
     # seeds may need refreshing: re-scan ν_μ injections for a large-margin
     # absorbed case (range ≪ distance-to-detector) and a clearly-reaching case.
     @testset "MuonNeutrinoInjection: survived-guard drops absorbed leptons" begin
@@ -301,14 +298,14 @@ function run_injection_regression_tests()
         # not-survived: muon ranges out far from the detector → guard returns null
         Random.seed!(247)
         _, _, fstate_dead, _ = inject_neutrino_event(
-            14, prem, bvh, cs, detector_region, as, pl_munu, xs, detector_props; tr_seed=UInt32(100247)
+            14, prem, bvh, cs, detector_region, as, pl_munu, detector_props; tr_seed=UInt32(100247)
         )
         @test isnan(fstate_dead.energy)
 
         # survived: muon reaches the detector → finite muon final state
         Random.seed!(176)
         _, _, fstate_live, _ = inject_neutrino_event(
-            14, prem, bvh, cs, detector_region, as, pl_munu, xs, detector_props; tr_seed=UInt32(100176)
+            14, prem, bvh, cs, detector_region, as, pl_munu, detector_props; tr_seed=UInt32(100176)
         )
         @test !isnan(fstate_live.energy)
         @test abs(Int(fstate_live.pdg)) == 13

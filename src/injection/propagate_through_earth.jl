@@ -1,10 +1,20 @@
 """
-Custom through-Earth propagation loop for neutrino injection.
+Through-Earth propagation for neutrino injection.
 
-Replaces the wholesale `taurunner_interface` call with an explicit stack-based
-propagation loop that reuses TauRunner's neutrino primitives (column-depth
-stepping, interactions) and PROPOSAL's charged-lepton transport, with a
-flexible per-particle stopping box near the detector-side END of the track.
+A stack-based propagation loop that uses TauRunner's neutrino primitives
+(column-depth stepping, interactions) and PROPOSAL's charged-lepton transport.
+
+Vocabulary used throughout injection:
+  - END: the detector-side end of the track, `first(intersections)`. Distances and
+    column depths are measured back from it.
+  - box: the stretch next to END inside which a charged lepton is close enough to
+    count as a final state. The τ box is a length (the decay length that all but
+    `TAU_BOX_SURVIVAL` of τ fall short of), the μ box a column depth (the muon's
+    range in rock).
+  - stop: where a neutrino is no longer transported and is handed to the forced
+    interaction ([`_neutrino_stop`](@ref)).
+  - forced region: the rest of the track, from the stop to END, where
+    `force_interaction_vertex` places the vertex.
 
 Coordinate spine: geometric distance along the actual backward-traced ray,
 measured from the true END (`first(intersections)`, the detector-side point).
@@ -19,14 +29,18 @@ to every function so all stopping/vertex logic references the same point.
 # this file is included before julia_interfaces/taurunner.jl (which also imports TR).
 import TauRunner as TR
 
+# TauRunner works in natural units (powers of eV); these bring its numbers into Unitful.
+_tr_column_depth(x) = x / (TR.units.gr / TR.units.cm^2) * u"g/cm^2"
+_tr_area(x) = x / TR.units.cm^2 * u"cm^2"
+_tr_energy(x) = x / TR.units.GeV * u"GeV"
+
 # =============================================================================
 # Anomaly accounting
 #
-# Some chains end in a state we cannot turn into a final particle. Raising there
-# would not be loud: `_inject_neutrino_event_impl` wraps this whole call in a
-# try/catch that drops the event and logs a backtrace, so an exception costs a
-# flooded log and buys nothing an ordinary cull does not. Count them instead, so
-# the rate is inspectable and a rare corner cannot masquerade as a clean run.
+# Some chains end in a state we cannot turn into a final particle. These are rare
+# corners of the transport, not bugs, so raising (which stops the whole run: see
+# `_inject_neutrino_event_impl`) would be too strong. Cull and count them instead,
+# so the rate is inspectable and a rare corner cannot masquerade as a clean run.
 # =============================================================================
 
 const _propagation_anomalies = Dict{Symbol,Int}()
@@ -52,56 +66,36 @@ Zero the [`propagation_anomalies`](@ref) counters.
 reset_propagation_anomalies!() = (empty!(_propagation_anomalies); nothing)
 
 # =============================================================================
-# Endcap box length
-#
-# The stopping box is measured back from the detector-side END of the track.
-# Its length lives in the axis natural to whatever process ends the particle's
-# useful life:
-#   - decay-driven (tau)              -> a length          (`endcap_decay_length`)
-#   - interaction/loss-driven (mu, nu)-> a column depth    (`endcap_column_depth`)
-# except that a tau (muon) neutrino stops at the tau (muon) box, the tau box kept
-# below 1 % of the neutrino's interaction length (`_neutrino_endcap`); the forced
-# vertex covers the rest of the track from there.
+# Lepton boxes
 # =============================================================================
 
-"""
-    endcap_decay_length(particle::Particle) -> Quantity{length}
-
-Endcap box length for a decaying charged lepton: the vacuum decay range for
-0.1% survival, `particle_vacuum_range(pdg, energy, 1e-3)`. Returns a length.
-
-Defined for tau (PDG 15); errors otherwise.
-"""
-function endcap_decay_length(particle::Particle)
-    abs(Int(particle.pdg)) == 15 ||
-        error("endcap_decay_length: expected tau (15), got $(particle.pdg)")
-    return particle_vacuum_range(particle.pdg, particle.energy, 1e-3)
-end
+"The charged lepton a neutrino of type `pdg` makes in a CC interaction."
+_charged_partner(pdg) = (p = Int(pdg); ParticleType(p > 0 ? p - 1 : p + 1))
 
 """
-    endcap_column_depth(particle::Particle) -> Quantity{grammage}
+    TAU_BOX_SURVIVAL = 1e-3
 
-Endcap box length for a charged lepton that ranges out: its range in rock,
-`particle_rock_range(energy, pdg)`. Returns a column depth (g/cm²).
-
-Defined for muon (PDG 13); errors otherwise.
+The τ box is the decay length within which all but this fraction of τ have decayed.
 """
-function endcap_column_depth(particle::Particle)
-    abs(Int(particle.pdg)) == 13 ||
-        error("endcap_column_depth: expected muon (13), got $(particle.pdg)")
-    return particle_rock_range(particle.energy, particle.pdg) |> u"g/cm^2"
-end
+const TAU_BOX_SURVIVAL = 1e-3
+
+"τ box of a τ (`tau`, ±15) of energy `E`: a length."
+_tau_box(tau::ParticleType, E) = particle_vacuum_range(tau, E, TAU_BOX_SURVIVAL)
+
+"μ box of a muon (`mu`, ±13) of energy `E`: its range in rock, a column depth."
+_muon_box(mu::ParticleType, E) = uconvert(u"g/cm^2", particle_rock_range(mu, E))
 
 """
-    endcap_column_depth(tr_particle::TR.Particle) -> Quantity{grammage}
+    _lepton_box_length(lepton::Particle) -> Quantity{length}
 
-Endcap box length for a neutrino: 1/1000 of the interaction mean free path,
-`get_total_interaction_depth(tr_particle) / 1000`, converted from TauRunner's
-natural units to a column depth (g/cm²).
+The box of a τ or muon as a length back from END: the τ box, or the μ box at
+`ROCK_DENSITY`. Errors for other particles.
 """
-function endcap_column_depth(tr_particle::TR.Particle)
-    mfp_over_1000 = TR.get_total_interaction_depth(tr_particle) * 1e-3
-    return mfp_over_1000 / (TR.units.gr / TR.units.cm^2) * u"g/cm^2"
+function _lepton_box_length(lepton::Particle)
+    a = abs(Int(lepton.pdg))
+    a == 15 && return _tau_box(lepton.pdg, lepton.energy)
+    a == 13 && return uconvert(u"m", _muon_box(lepton.pdg, lepton.energy) / ROCK_DENSITY)
+    error("_lepton_box_length: no box for $(lepton.pdg); expected a τ or a muon")
 end
 
 # =============================================================================
@@ -213,55 +207,54 @@ function _regenerated_tau_neutrino(tau::Particle, rng)
 end
 
 """
-    TAU_NU_BOX_MAX_LAMBDA_FRACTION = 1e-2
+    NU_TAU_STOP_MAX_LAMBDA_FRACTION = 1e-2
 
-Largest ν_τ box, as a fraction of the neutrino's total interaction length at its
-current energy (see [`_neutrino_endcap`](@ref)).
+Farthest a ν_τ stops from END, as a fraction of its total interaction length at
+its current energy (see [`_neutrino_stop`](@ref)).
 
-The forced interaction gives the neutrino only its first interaction in the box.
-Whatever would follow an NC, or a ν_τ regenerated by a τ decay, inside the box is
-lost: about (σ_NC/σ_tot) · box/(2λ) of the box's yield, plus the regeneration. The
-τ box grows linearly with energy: at 1 EeV it is 338 km against λ ≈ 410 km of
-rock, and the forced rate of exiting τ came out at 0.83 of TauRunner's. Capped at
-λ/100 it is 0.97, the same as unforced transport. Below ~40 PeV the τ box is the
-smaller one, so nothing changes there.
+The forced interaction gives the neutrino only its first interaction in the
+forced region. Whatever would follow an NC, or a ν_τ regenerated by a τ decay,
+inside it is lost: about (σ_NC/σ_tot) · X/(2λ) of the region's yield, plus the
+regeneration. The τ box grows linearly with energy: at 1 EeV it is 338 km
+against λ ≈ 410 km of rock, and the forced rate of exiting τ came out at 0.83 of
+TauRunner's. Capped at λ/100 it is 0.97, the same as unforced transport. Below
+~40 PeV the τ box is the shorter one, so the cap does not bind.
 
-The muon box (the muon's rock range, ≤ 25 km up to 1 EeV, ≤ 6 % of λ) grows only
+The μ box (the muon's rock range, ≤ 25 km up to 1 EeV, ≤ 6 % of λ) grows only
 logarithmically, so its loss stays below ~1 % and ν_μ are not capped.
 """
-const TAU_NU_BOX_MAX_LAMBDA_FRACTION = 1e-2
+const NU_TAU_STOP_MAX_LAMBDA_FRACTION = 1e-2
 
-"Total interaction length of a TauRunner neutrino as a column depth (g/cm²)."
-_interaction_column_depth(tr_p::TR.Particle) =
-    TR.get_total_interaction_depth(tr_p) / (TR.units.gr / TR.units.cm^2) * u"g/cm^2"
+"Where a ν_e stops, as a fraction of its total interaction length (its CC electron is not transported)."
+const NU_E_STOP_LAMBDA_FRACTION = 1e-3
+
+"Total (CC + NC) interaction length of a TauRunner neutrino, as a column depth."
+_interaction_column_depth(tr_p::TR.Particle) = _tr_column_depth(TR.get_total_interaction_depth(tr_p))
 
 """
-    _neutrino_endcap(p, tr_p, prof) -> Quantity{grammage}
+    _neutrino_stop(p, tr_p, prof) -> Quantity{grammage}
 
-Column depth from END below which a neutrino is no longer followed and is handed
-to `force_interaction_vertex`, which forces its vertex over the rest of the track.
+The neutrino's stop: the column depth from END below which it is no longer
+transported and is handed to `force_interaction_vertex`, which places its vertex
+in the forced region from there to END.
 
-  - ν_τ -> the tau box: the tau decay range for 0.1% survival at the full neutrino
-    energy (the largest tau box this neutrino can make), turned into a column
-    depth along this ray, capped at `TAU_NU_BOX_MAX_LAMBDA_FRACTION` of the
-    neutrino's interaction length (`tr_p`, at the same energy);
-  - ν_μ -> the muon box: the muon range in rock at the full neutrino energy (the
-    largest muon box this neutrino can make), already a column depth;
-  - other flavours -> 1/1000 of the mean free path, as before.
+  - ν_τ -> the τ box at the full neutrino energy (the largest τ box it can make),
+    as a column depth along this ray, capped at `NU_TAU_STOP_MAX_LAMBDA_FRACTION`
+    of the neutrino's interaction length (`tr_p`, at the same energy);
+  - ν_μ -> the μ box at the full neutrino energy (the largest μ box it can make);
+  - ν_e -> `NU_E_STOP_LAMBDA_FRACTION` of its interaction length.
 
-The ν_τ and ν_μ boxes are capped at the track.
+The ν_τ and ν_μ stops are capped at the track.
 """
-function _neutrino_endcap(p::Particle, tr_p, prof)
+function _neutrino_stop(p::Particle, tr_p, prof)
     a = abs(Int(p.pdg))
-    s = Int(p.pdg) > 0 ? 1 : -1
     if a == 16
-        tau_box = _Xcd_of_e(prof, particle_vacuum_range(ParticleType(15s), p.energy, 1e-3))
-        return min(tau_box, TAU_NU_BOX_MAX_LAMBDA_FRACTION * _interaction_column_depth(tr_p), prof.Xcd_total)
+        tau_box = _Xcd_of_e(prof, _tau_box(_charged_partner(p.pdg), p.energy))
+        return min(tau_box, NU_TAU_STOP_MAX_LAMBDA_FRACTION * _interaction_column_depth(tr_p), prof.Xcd_total)
     elseif a == 14
-        return min(uconvert(u"g/cm^2", particle_rock_range(p.energy, ParticleType(13s))),
-                   prof.Xcd_total)
+        return min(_muon_box(_charged_partner(p.pdg), p.energy), prof.Xcd_total)
     else
-        return endcap_column_depth(tr_p)
+        return NU_E_STOP_LAMBDA_FRACTION * _interaction_column_depth(tr_p)
     end
 end
 
@@ -270,31 +263,32 @@ end
 # =============================================================================
 
 """
-    _neutrino_macrostep(p, prof, end_point, revd, xs, rng) -> (final, pushes)
+    _neutrino_macrostep(p, prof, end_point, revd, trxs, rng) -> (final, pushes)
 
-Advance a neutrino by one macro-step: exit if already in the
-box; else sample the column-depth step to the next interaction and either
-advance to the box edge and exit (if it would enter the box first) or advance to
-the interaction point and interact once (CC spawns a charged lepton, NC a
-degraded neutrino). `final` is the close-state neutrino if it reached the box (or
-a null `Particle` if absorbed), else `nothing`; `pushes` are follow-on particles.
+Advance a neutrino by one macro-step. At or past its stop ([`_neutrino_stop`](@ref))
+it is a final state as it stands. Otherwise draw the column depth to its next
+interaction: if the stop comes first, move it to the stop, where it is a final
+state; else move it to the interaction point and interact once (a CC hands on its
+charged lepton, an NC the degraded neutrino, and a ν_e CC ends the chain).
+`final` is the neutrino at its stop, or `nothing`; `pushes` are the follow-on
+particles.
 """
-function _neutrino_macrostep(p::Particle{T}, prof, end_point, revd, xs, rng) where {T}
+function _neutrino_macrostep(p::Particle{T}, prof, end_point, revd, trxs, rng) where {T}
     isfinite(ustrip(u"GeV", p.energy)) ||
         error("_neutrino_macrostep: neutrino (pdg $(Int(p.pdg))) has energy $(p.energy)")
-    tr_p = TR.Particle(TR.ParticleType(Int(p.pdg)), ustrip(u"eV", p.energy), 0.0, xs)
+    tr_p = TR.Particle(TR.ParticleType(Int(p.pdg)), ustrip(u"eV", p.energy), 0.0, trxs)
     e_p = _dist_from_end(end_point, p.position)
     Xrem = _Xcd_of_e(prof, e_p)
-    endcap = _neutrino_endcap(p, tr_p, prof)
+    stop = _neutrino_stop(p, tr_p, prof)
 
-    # 1. already in box -> exit as neutrino
-    Xrem <= endcap && return (final = p, pushes = Particle{T}[])
+    # 1. already at or past its stop -> exit as neutrino
+    Xrem <= stop && return (final = p, pushes = Particle{T}[])
 
     # 2. sample column-depth step to next interaction
-    dX = TR.get_proposed_depth_step(tr_p; rng = rng) / (TR.units.gr / TR.units.cm^2) * u"g/cm^2"
-    if Xrem - dX <= endcap
-        # would enter the box before interacting -> advance to box edge and exit
-        e_edge = _e_of_Xcd(prof, endcap)
+    dX = _tr_column_depth(TR.get_proposed_depth_step(tr_p; rng = rng))
+    if Xrem - dX <= stop
+        # would reach its stop before interacting -> advance to the stop and exit
+        e_edge = _e_of_Xcd(prof, stop)
         pos = e_edge * revd + end_point
         return (final = Particle(p.pdg, p.energy, pos, p.direction), pushes = Particle{T}[])
     end
@@ -309,11 +303,11 @@ function _neutrino_macrostep(p::Particle{T}, prof, end_point, revd, xs, rng) whe
         # electron partner dead (PROPOSAL absorbs electrons with no transport), so the
         # chain ends here with no final state.
         tr_p.survived || return (final = nothing, pushes = Particle{T}[])
-        lepton = Particle(ParticleType(Int(tr_p.id)), tr_p.energy / TR.units.GeV * u"GeV", pos, p.direction)
+        lepton = Particle(ParticleType(Int(tr_p.id)), _tr_energy(tr_p.energy), pos, p.direction)
         return (final = nothing, pushes = Particle{T}[lepton])
     else
         TR.interact!(tr_p, :NC; rng = rng)
-        nu = Particle(p.pdg, tr_p.energy / TR.units.GeV * u"GeV", pos, p.direction)
+        nu = Particle(p.pdg, _tr_energy(tr_p.energy), pos, p.direction)
         return (final = nothing, pushes = Particle{T}[nu])
     end
 end
@@ -321,10 +315,8 @@ end
 """
     _charged_macrostep(p, end_point, prem, bvh, rng = Random.default_rng()) -> (final, pushes)
 
-Advance a charged lepton toward the box via bounded PROPOSAL transport. The box
-edge is one endcap length back from END, measured geometrically — a tau's endcap
-is its decay length, a muon's is its rock range converted to a length at rock
-density. Exit if already in the box (the lepton is a final state); else propagate
+Advance a charged lepton toward its box via bounded PROPOSAL transport. The box
+edge is [`_lepton_box_length`](@ref) back from END. Exit if already in the box (the lepton is a final state); else propagate
 to the box edge (`:reached_cap` → the lepton is a final state) or, if it decays en
 route, a tau spawns its regenerated ν_τ (polarized decay, drawn with `rng`: see
 [`_regenerated_tau_neutrino`](@ref)) while a muon is killed (the chain ends with no
@@ -333,18 +325,12 @@ final state). `:no_medium` and `:exited` are culls; the latter is counted in
 """
 function _charged_macrostep(p::Particle{T}, end_point, prem, bvh, rng = Random.default_rng()) where {T}
     abspdg = abs(Int(p.pdg))
-    endcap = if abspdg == 15
-        endcap_decay_length(p)                                # length (decay range)
-    elseif abspdg == 13
-        uconvert(u"m", endcap_column_depth(p) / ROCK_DENSITY) # rock-range grammage -> length
-    else
-        error("propagate_through_the_earth!: charged-lepton propagation for $(p.pdg) not supported")
-    end
+    box = _lepton_box_length(p)
 
     e_p = _dist_from_end(end_point, p.position)
-    e_p <= endcap && return (final = p, pushes = Particle{T}[])   # already in box
+    e_p <= box && return (final = p, pushes = Particle{T}[])   # already in its box
 
-    max_dist = e_p - endcap                      # geometric distance to box edge
+    max_dist = e_p - box                         # geometric distance to box edge
     _, _, _, final_state, stop_reason =
         _run_proposal_segments(p, prem, bvh; max_distance = max_dist, deep = true)
 
@@ -386,11 +372,10 @@ end
 """
     propagate_through_the_earth!(particle, intersections, end_point, prem, bvh, seed=nothing) -> Vector{Particle}
 
-Propagate an injected neutrino from the Earth-entry point through the Earth to
-the detector-side box near `end_point`, returning the final states that reached
-the box: each is a charged lepton if the neutrino converted (and its lepton
-reached the box), or a neutrino if it reached the box uninteracted. A killed or
-absorbed chain contributes no final state.
+Propagate an injected neutrino from the Earth-entry point toward `end_point`
+(END), returning its final states: a neutrino that reached its stop without
+interacting, or a charged lepton that reached its box. A killed or absorbed
+chain contributes no final state.
 
 For the current leading chain this returns 0 or 1 final state; the caller
 (`_inject_neutrino_event_impl`) owns the NeutrinoInjection contract of a single
@@ -411,7 +396,7 @@ function propagate_through_the_earth!(
 ) where {T<:Real}
 
     earth = _tr_earth[]
-    xs = _tr_xs[]
+    trxs = _tr_xs[]
     rng = isnothing(seed) ? Random.default_rng() : Random.MersenneTwister(seed)
     # PROPOSAL's RNG is a process-global singleton; seed it here. Injection is
     # single-threaded — if that changes, these charged-lepton calls need a lock.
@@ -434,7 +419,7 @@ function propagate_through_the_earth!(
         end
         p = pop!(stack)
         result = _is_neutrino(p.pdg) ?
-            _neutrino_macrostep(p, prof, end_point, revd, xs, rng) :
+            _neutrino_macrostep(p, prof, end_point, revd, trxs, rng) :
             _charged_macrostep(p, end_point, prem, bvh, rng)
 
         result.final !== nothing && push!(finals, result.final)

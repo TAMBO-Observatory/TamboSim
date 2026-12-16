@@ -99,10 +99,10 @@ The schema, unit conventions and the "how to add a site" notes are in
 ## `cross_section_tables/`
 
 `cross_sections.h5` — neutrino-nucleon CC cross-section tables (CSMS),
-loaded by `TamboSim.CrossSection` for use during injection. Indexed by
-PDG via group names like `CSMS_nutau`; the shipped file currently
-contains only the `CSMS_nutau` group, which every example config points
-at (the CC cross section is near flavour-independent at these energies).
+loaded by `TamboSim.CrossSection`. Injection no longer reads them: the
+through-Earth propagation and the forced interaction both take their
+cross sections from TauRunner. Indexed by group names like `CSMS_nutau`;
+the shipped file contains only the `CSMS_nutau` group.
 
 ## `proposal_tables/`
 

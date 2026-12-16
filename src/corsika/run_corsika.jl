@@ -12,7 +12,7 @@ const CORSIKA_CONFIG_KEYS = (
     # Required.
     "corsika_path", "site_file", "em_ecut", "mu_ecut", "hadron_ecut",
     # Optional, read by corsika_run! and build_corsika_argv.
-    "seed", "gamma_ecut", "hadron_model", "thinning", "nevent",
+    "seed", "gamma_ecut", "pi0_ecut", "hadron_model", "thinning", "nevent",
     "force_overwrite", "time_command",
     "use_terrain_mesh", "max_radius_km", "watertight_depth_km",
     "executor", "executor_sbatch_prefix", "executor_dump_path",
@@ -45,6 +45,22 @@ function _gamma_ecut(config::AbstractDict)
     x = config["gamma_ecut"]
     (x isa Real && !(x isa Bool) && isfinite(x) && x > 0) || error(
         "[corsika] gamma_ecut must be a positive number (GeV), got $(repr(x))")
+    return Float64(x) * u"GeV"
+end
+
+"""
+    _pi0_ecut(config::AbstractDict) -> Union{Nothing, Unitful.Energy}
+
+The optional π⁰ cut `[corsika] pi0_ecut`, given in GeV like the other cuts, as
+a `Quantity`; `nothing` when the key is absent. Errors unless it is a finite
+number of at least 1e-6 GeV (`true` is not one), the binary's floor: that value
+lets every π⁰ decay except those at rest, whose zero-length step gives NaN.
+"""
+function _pi0_ecut(config::AbstractDict)
+    haskey(config, "pi0_ecut") || return nothing
+    x = config["pi0_ecut"]
+    (x isa Real && !(x isa Bool) && isfinite(x) && x >= 1e-6) || error(
+        "[corsika] pi0_ecut must be a number of at least 1e-6 (GeV), got $(repr(x))")
     return Float64(x) * u"GeV"
 end
 
@@ -187,6 +203,10 @@ Build the argv vector for one invocation of `tambo_shower`.
   `"gamma_ecut"` (default unset; a kinetic-energy cut in GeV for photons
   only, passed as `--gammacut`; unset, `tambo_shower` cuts photons at
   `em_ecut` like electrons and positrons),
+  `"pi0_ecut"` (default unset; a kinetic-energy cut in GeV for π⁰ only,
+  at least 1e-6, passed as `--pi0cut`; unset, `tambo_shower` cuts π⁰ at
+  `hadron_ecut` like other hadrons, which drops a π⁰ below it before it
+  decays),
   `"hadron_model"` (default `"SIBYLL-2.3d"`), `"thinning"` (default
   `1e-6`), `"nevent"` (default `1`), `"force_overwrite"` (default
   `false`; passes `--force` to the binary), `"time_command"` (default
@@ -241,6 +261,9 @@ function build_corsika_argv(job::NamedTuple, mesh_paths::NamedTuple, ecuts, conf
     gamma_ecut = _gamma_ecut(config)
     isnothing(gamma_ecut) ||
         append!(argv, ["--gammacut", string(ustrip(u"GeV", gamma_ecut))])
+    pi0_ecut = _pi0_ecut(config)
+    isnothing(pi0_ecut) ||
+        append!(argv, ["--pi0cut", string(ustrip(u"GeV", pi0_ecut))])
     if !isempty(mesh_paths.terrain)
         append!(argv, ["--terrain-mesh", mesh_paths.terrain])
     end
@@ -405,7 +428,7 @@ else happens: an unrecognized key is ignored with a warning (an error from
 TamboSim 2.0).
 - `"corsika_path"`, `"site_file"`, `"em_ecut"`, `"mu_ecut"`, `"hadron_ecut"` — required
 - `"seed"` — optional; randomized + stored if missing
-- `"gamma_ecut"`, `"hadron_model"`, `"thinning"`, `"nevent"`,
+- `"gamma_ecut"`, `"pi0_ecut"`, `"hadron_model"`, `"thinning"`, `"nevent"`,
   `"force_overwrite"`, `"time_command"` — optional, see [`build_corsika_argv`](@ref)
 - `"use_terrain_mesh"`, `"max_radius_km"`, `"watertight_depth_km"` — optional
 - `"executor"`, `"executor_sbatch_prefix"`, `"executor_dump_path"` — optional
@@ -420,6 +443,7 @@ function corsika_run!(
 )
     check_corsika_config(config)
     _gamma_ecut(config)  # a bad value fails here, before any mesh is written
+    _pi0_ecut(config)
     m_frame = _get_last_frame(frames, 'M')
     g_frame = m_frame.g_frame
     d_frame = m_frame.d_frame

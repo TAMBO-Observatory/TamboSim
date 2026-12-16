@@ -171,6 +171,8 @@ end
 #     --emcut/hadcut/mucut/taucut <GeV>
 #     [--gammacut <GeV>]       # photons only, from [corsika] gamma_ecut if
 #                              # set; otherwise photons are cut at --emcut
+#     [--pi0cut <GeV>]         # π⁰ only, from [corsika] pi0_ecut if set;
+#                              # otherwise π⁰ are cut at --hadcut
 #     -M <hadron_model> -N <nevent> --seed <seed> --emthin <thinning>
 #     -f <outdir>
 #     [--terrain-mesh <path>]

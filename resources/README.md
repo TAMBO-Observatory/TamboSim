@@ -42,7 +42,8 @@ From TamboSim 2.0 these will be errors. The accepted keys are
 
 The two neutrino configs' CORSIKA energy cuts (`hadron_ecut` = `mu_ecut`
 = 0.05 GeV, `em_ecut` = 0.001 GeV; photons are cut at `em_ecut` too
-unless an optional `gamma_ecut` is set) produce more complete shower
+unless an optional `gamma_ecut` is set, and π⁰ at `hadron_ecut` unless
+an optional `pi0_ecut` is set) produce more complete shower
 particle lists at higher computational cost. For fast test runs, raising
 every CORSIKA `*_ecut` to ~1 GeV, as the cosmic-ray and atmospheric-muon
 configs do, cuts shower-generation time substantially at the price of

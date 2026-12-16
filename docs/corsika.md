@@ -319,13 +319,15 @@ Source pointers (under `corsika/` in the CORSIKA 8 source tree; FASRC `/n/holylf
 |---|---|---|
 | `--emcut`    | 10 GeV | min. kinetic energy of e± (and γ, unless `--gammacut` is given) |
 | `--gammacut` | `--emcut` | min. kinetic energy of γ |
-| `--hadcut`   | 1 GeV | min. kinetic energy of hadrons |
+| `--hadcut`   | 1 GeV | min. kinetic energy of hadrons (and π⁰, unless `--pi0cut` is given) |
+| `--pi0cut`   | `--hadcut` | min. kinetic energy of π⁰; minimum 1e-6 GeV (1 keV), in effect "always decay"; not part of `emCut` |
 | `--mucut`    | 10 GeV | min. kinetic energy of muons |
 | `--taucut`   | 10 GeV | min. kinetic energy of tau leptons |
 
 The primary job of these flags is unrelated to PROPOSAL: each is the **cascade kill threshold** for its particle class, wired into CORSIKA's `ParticleCut` (`ParticleCut(emcut, gammacut, hadcut, mucut, taucut, …)`) — a particle is dropped from the shower once its kinetic energy falls below the threshold for its class. From TamboSim, `[corsika]` `em_ecut`, `gamma_ecut` (optional), `hadron_ecut` and `mu_ecut` set them; `--taucut` gets the muon cut.
+π⁰ is a hadron to `ParticleCut`, and the cut acts before the decay check, so a π⁰ below `--hadcut` is dropped undecayed and its two photons are lost; `--pi0cut` (from the optional `[corsika] pi0_ecut`) sets the π⁰ threshold alone, by overwriting π⁰'s entry in CORSIKA's per-species threshold table after `ParticleCut` is built. Its floor is 1e-6 GeV rather than 0, because a π⁰ at rest (UrQMD emits some) would take a zero-length step with NaN time. The flag only matters in air: photons from a π⁰ that decays in rock are still removed by `RockEMAbsorber`.
 
-Their secondary job sets the PROPOSAL `emCut`. `tambo_shower` takes the minimum of all five and applies that one value uniformly as the production threshold for every tracked species, so no particle is cut before it can be produced:
+Their secondary job sets the PROPOSAL `emCut`. `tambo_shower` takes the minimum of all five (`--pi0cut` is not among them: π⁰ is not a PROPOSAL species) and applies that one value uniformly as the production threshold for every tracked species, so no particle is cut before it can be produced:
 
 ```cpp
 auto const prod_threshold = std::min({emcut, gammacut, hadcut, mucut, taucut});
@@ -337,7 +339,7 @@ The framework's `getOptimizedEmCut()` then snaps `prod_threshold` onto the large
 
 Source pointers:
 
-- `tambo_shower.cpp` (local, [src/corsika/tambo_shower/src/](../src/corsika/tambo_shower/src/)) — the `--emcut/--gammacut/--hadcut/--mucut/--taucut` declarations; in `main`, the `ParticleCut` construction, the `prod_threshold` min and the seven `set_energy_production_threshold` calls that follow it.
+- `tambo_shower.cpp` (local, [src/corsika/tambo_shower/src/](../src/corsika/tambo_shower/src/)) — the `--emcut/--gammacut/--hadcut/--pi0cut/--mucut/--taucut` declarations; in `main`, the `ParticleCut` construction, the `--pi0cut` override after it, the `prod_threshold` min and the seven `set_energy_production_threshold` calls that follow it.
 - `corsika/modules/PROPOSAL.hpp` — the hardcoded `v_cut` (0.01) and the ionization `p_cut_no_vcut` (v_cut→1); not driver-configurable.
 - `corsika/modules/proposal/ProposalProcessBase.inl` — `getOptimizedEmCut()` and the discrete cached-table menu the production threshold is snapped onto.
 

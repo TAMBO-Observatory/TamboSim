@@ -80,6 +80,7 @@ function run_corsika_orchestrator_tests()
         test_argv_site(cr_frames)
         test_argv_terrain_mesh_optional(cr_frames)
         test_argv_gamma_ecut(cr_frames)
+        test_argv_pi0_ecut(cr_frames)
     end
     @testset "shipped site files" begin
         test_shipped_site_files()
@@ -342,6 +343,49 @@ function test_argv_gamma_ecut(frames)
     end
 end
 
+function test_argv_pi0_ecut(frames)
+    job, cfg = _one_real_job(frames)
+    isnothing(job) && return
+    mesh_paths = (obs="/tmp/obs.ply", terrain="")
+    ecuts = SVector{3, Float64}(1e-3, 1e-2, 1e-1) * u"GeV"
+
+    # Unset: no --pi0cut, so tambo_shower cuts π⁰ at --hadcut.
+    @test !("--pi0cut" in build_corsika_argv(job, mesh_paths, ecuts, cfg))
+
+    pi0_cfg = copy(cfg)
+    pi0_cfg["pi0_ecut"] = 0.001
+    argv = build_corsika_argv(job, mesh_paths, ecuts, pi0_cfg)
+    idx = findfirst(==("--pi0cut"), argv)
+    @test !isnothing(idx)
+    @test argv[idx + 1] == "0.001"
+    # The π⁰ cut does not replace the hadron cut.
+    @test argv[findfirst(==("--hadcut"), argv) + 1] == "0.1"
+
+    # A TOML integer is a number of GeV too.
+    int_cfg = copy(cfg)
+    int_cfg["pi0_ecut"] = 1
+    argv = build_corsika_argv(job, mesh_paths, ecuts, int_cfg)
+    @test argv[findfirst(==("--pi0cut"), argv) + 1] == "1.0"
+
+    # The floor, 1e-6 GeV, is accepted: every π⁰ that is not at rest decays.
+    floor_cfg = copy(cfg)
+    floor_cfg["pi0_ecut"] = 1e-6
+    argv = build_corsika_argv(job, mesh_paths, ecuts, floor_cfg)
+    @test argv[findfirst(==("--pi0cut"), argv) + 1] == "1.0e-6"
+
+    # Not a number of at least 1e-6 (`true` is a Real): an error, and before
+    # corsika_run! writes the meshes. 0 would keep π⁰ at rest, which step to NaN.
+    for bad in ("0.02", true, 0, 0.0, 1e-7, -0.02, NaN, Inf)
+        bad_cfg = copy(cfg)
+        bad_cfg["pi0_ecut"] = bad
+        @test_throws ErrorException build_corsika_argv(job, mesh_paths, ecuts, bad_cfg)
+        base_outdir = mktempdir()
+        @test_throws ErrorException corsika_run!(deepcopy(frames), bad_cfg, base_outdir;
+                                                 executor=(argv, job) -> nothing)
+        @test !isfile(joinpath(base_outdir, "obs_surface.ply"))
+    end
+end
+
 # ============================================================================
 # [corsika] key check
 # ============================================================================
@@ -354,6 +398,13 @@ function test_corsika_key_check(frames)
     # FLUKA's environment is accepted, though TamboSim never reads it.
     fluka_cfg = merge(cfg, Dict{String,Any}("FLUPRO" => "/fluka", "FLUFOR" => "gfortran"))
     @test isnothing(@test_logs TamboSim.check_corsika_config(fluka_cfg))
+
+    # The optional cuts are accepted keys.
+    cuts_cfg = merge(cfg, Dict{String,Any}("gamma_ecut" => 0.02, "pi0_ecut" => 1e-6))
+    @test isnothing(@test_logs TamboSim.check_corsika_config(cuts_cfg))
+    # The binary's flag name instead of pi0_ecut warns.
+    pi0_typo_cfg = merge(cfg, Dict{String,Any}("pi0cut" => 1e-6))
+    @test isnothing(@test_logs (:warn, r"\[corsika\].*\"pi0cut\"") TamboSim.check_corsika_config(pi0_typo_cfg))
 
     # A misspelt key (the binary's flag name instead of gamma_ecut) warns, and
     # is then ignored.

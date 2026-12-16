@@ -4,10 +4,11 @@ const ROCK_DENSITY = 2.65 * u"g"/u"cm"^3
 """
     _vertex_column_depth(X, λ) -> Quantity{g/cm^2}
 
-Column depth from END of a forced vertex in a box of column depth `X`. With an
-infinite attenuation depth `λ`, uniform in [0, X]. Otherwise as in nature: the
-neutrino enters the box at its far end and is absorbed as it crosses it, so the
-vertex lies at depth s into the box with density ∝ exp(−s/λ) on [0, X].
+Column depth from END of a forced vertex in a forced region of column depth `X`.
+With an infinite attenuation depth `λ`, uniform in [0, X]. Otherwise as in nature:
+the neutrino enters the forced region at its far end (its stop) and is absorbed as
+it crosses it, so the vertex lies at depth s into the region with density
+∝ exp(−s/λ) on [0, X].
 """
 function _vertex_column_depth(X, λ)
     x = ustrip(u"g/cm^2", X)

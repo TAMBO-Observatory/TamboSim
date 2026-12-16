@@ -7,9 +7,10 @@ A stack-based propagation loop that uses TauRunner's neutrino primitives
 Vocabulary used throughout injection:
   - END: the detector-side end of the track, `first(intersections)`. Distances and
     column depths are measured back from it.
-  - box: how far a charged lepton reaches toward END. The τ box is a length (the
-    decay length that all but `TAU_BOX_SURVIVAL` of τ fall short of), the μ box a
-    column depth (the muon's range in rock). A lepton inside its box is a final state.
+  - box: the stretch next to END inside which a charged lepton is close enough to
+    count as a final state. The τ box is a length (the decay length that all but
+    `TAU_BOX_SURVIVAL` of τ fall short of), the μ box a column depth (the muon's
+    range in rock).
   - stop: where a neutrino is no longer transported and is handed to the forced
     interaction ([`_neutrino_stop`](@ref)).
   - forced region: the rest of the track, from the stop to END, where
@@ -264,12 +265,13 @@ end
 """
     _neutrino_macrostep(p, prof, end_point, revd, trxs, rng) -> (final, pushes)
 
-Advance a neutrino by one macro-step: exit if already in the
-box; else sample the column-depth step to the next interaction and either
-advance to the box edge and exit (if it would enter the box first) or advance to
-the interaction point and interact once (CC spawns a charged lepton, NC a
-degraded neutrino). `final` is the close-state neutrino if it reached the box (or
-a null `Particle` if absorbed), else `nothing`; `pushes` are follow-on particles.
+Advance a neutrino by one macro-step. At or past its stop ([`_neutrino_stop`](@ref))
+it is a final state as it stands. Otherwise draw the column depth to its next
+interaction: if the stop comes first, move it to the stop, where it is a final
+state; else move it to the interaction point and interact once (a CC hands on its
+charged lepton, an NC the degraded neutrino, and a ν_e CC ends the chain).
+`final` is the neutrino at its stop, or `nothing`; `pushes` are the follow-on
+particles.
 """
 function _neutrino_macrostep(p::Particle{T}, prof, end_point, revd, trxs, rng) where {T}
     isfinite(ustrip(u"GeV", p.energy)) ||
@@ -370,11 +372,10 @@ end
 """
     propagate_through_the_earth!(particle, intersections, end_point, prem, bvh, seed=nothing) -> Vector{Particle}
 
-Propagate an injected neutrino from the Earth-entry point through the Earth to
-the detector-side box near `end_point`, returning the final states that reached
-the box: each is a charged lepton if the neutrino converted (and its lepton
-reached the box), or a neutrino if it reached the box uninteracted. A killed or
-absorbed chain contributes no final state.
+Propagate an injected neutrino from the Earth-entry point toward `end_point`
+(END), returning its final states: a neutrino that reached its stop without
+interacting, or a charged lepton that reached its box. A killed or absorbed
+chain contributes no final state.
 
 For the current leading chain this returns 0 or 1 final state; the caller
 (`_inject_neutrino_event_impl`) owns the NeutrinoInjection contract of a single

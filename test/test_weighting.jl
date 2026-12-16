@@ -128,13 +128,13 @@ end
 
 function test_forced_neutrino_exact_interaction_probability()
     # The weight of a forced event is the probability that the neutrino interacts
-    # (CC) in the box: (σ_CC/σ_tot)(1 − exp(−σ_tot X/m)), not its linear term.
+    # (CC) in the forced region: (σ_CC/σ_tot)(1 − exp(−σ_tot X/m)), not its linear term.
     ps = _test_neutrino_ps()
     σcc, σtot, dσ = 4e-33u"cm^2", 6e-33u"cm^2", 7e-35u"cm^2"
     miso = TamboSim.ISOSCALAR_NUCLEON_MASS
     point(X, σt) = ForcedNeutrinoInteractionPoint(1e4u"GeV", π/4, 1.0, 500.0u"m^2",
                                                   X, 2.65u"g/cm^3", σcc, dσ, σt)
-    for X in (1e3u"g/cm^2", 1e6u"g/cm^2", 1e8u"g/cm^2")      # thin box to ~0.4 interaction lengths
+    for X in (1e3u"g/cm^2", 1e6u"g/cm^2", 1e8u"g/cm^2")      # thin forced region to ~0.4 interaction lengths
         lin, ex = ps(point(X, 0.0u"cm^2")), ps(point(X, σtot))
         τ = uconvert(NoUnits, X * σtot / miso)
         # the weight is 1 / the functor, so the ratio is P_exact / P_linear

@@ -18,17 +18,15 @@ const _tr_initialized = Ref(false)
 
 Builds the TauRunner Earth model (PREM) and the CSMS cross sections, and caches
 them in `_tr_earth` and `_tr_xs`. Runs at package load.
+
+TauRunner's PREM ends at the top of the solid Earth, 6368 km; PREM proper adds a
+3 km ocean on top, to 6371 km. Here those 3 km are rock at `ROCK_DENSITY`
+instead, which puts the outer radius at 6371 km: TauRunner evaluates the PREM
+polynomials at r / (outer radius), and they are defined in r / 6371 km. The
+geometry's outer sphere must be at the same radius (see `_tr_earth_frame`).
 """
 function tr_init()
-    # Create Earth with PREM density model
-    # Add extra rock layer on top for TAMBO elevation (~3km rock to sea level).
-    # Density 2.6 g/cm³ matches TauRunner's PREM continental-crust value
-    # (TauRunner/src/Bodies/Earth.jl, PREM_PARAMS continental crust entry) so the
-    # extension is self-consistent with the layer below it. This is distinct
-    # from TamboSim's ROCK_DENSITY = 2.65 g/cm³ (find_interaction_vertex.jl),
-    # which is the standard-rock density used for in-rock vertex placement and the
-    # PROPOSAL air/rock medium discriminant.
-    _tr_earth[] = TR.construct_earth(layers=[(1, 2.6)])
+    _tr_earth[] = TR.construct_earth(layers = [(3.0, ustrip(u"g/cm^3", ROCK_DENSITY))])
 
     # Create cross-sections using CSMS model
     _tr_xs[] = TR.CrossSections(TR.CSMS)

@@ -17,12 +17,12 @@ Vocabulary used throughout injection:
     `force_interaction_vertex` places the vertex.
 
 Coordinate spine: geometric distance along the actual backward-traced ray,
-measured from the true END (`first(intersections)`, the detector-side point).
-The neutrino's column depth uses the PREM density per Earth shell
-(`compute_density_prem`) in rock and the nominal density in air; the charged
-lepton's transport comes from `_run_proposal_segments` (PREM shell density in
-rock, nominal density in air). END is computed once by the caller and threaded
-to every function so all stopping/vertex logic references the same point.
+measured from the true END (`first(intersections)`, the detector-side point),
+and the column depth over it, `_ColumnDepthProfile`. The profile, the forced
+vertex and the charged leptons' transport take their media from
+[`segment_media`](@ref). END and the profile are built once per event by the
+caller and threaded to every function, so all stopping and vertex logic
+references the same point and the same column depth.
 """
 
 # Needed at load time: `TR.Particle` appears in a method signature below, and
@@ -51,10 +51,12 @@ _note_anomaly!(kind::Symbol) =
 """
     propagation_anomalies() -> Dict{Symbol,Int}
 
-Counts of through-Earth chains dropped for a reason other than ordinary
-absorption, by kind, since the last `reset_propagation_anomalies!`. A healthy run
-leaves this empty; a nonzero `:segments_exhausted` points at geometry
-inconsistency between the injection trace and the per-lepton forward trace.
+Counts of through-Earth chains that ended in a rare corner of the transport, by
+kind, since the last `reset_propagation_anomalies!`: `:lepton_at_rest` (coded
+`INJECTION_ABSORBED`), and `:segments_exhausted` and `:no_medium` (coded
+`INJECTION_TRACE_MISMATCH`). A healthy run leaves this empty; a nonzero
+`:segments_exhausted` or `:no_medium` points at a disagreement about the geometry
+between the neutrino's trace and a charged lepton's own trace.
 """
 propagation_anomalies() = copy(_propagation_anomalies)
 
@@ -86,44 +88,21 @@ _tau_box(tau::ParticleType, E) = particle_vacuum_range(tau, E, TAU_BOX_SURVIVAL)
 _muon_box(mu::ParticleType, E) = uconvert(u"g/cm^2", particle_rock_range(mu, E))
 
 """
-    _lepton_box_length(lepton::Particle) -> Quantity{length}
+    _lepton_box_length(lepton::Particle, prof) -> Quantity{length}
 
-The box of a τ or muon as a length back from END: the τ box, or the μ box at
-`ROCK_DENSITY`. Errors for other particles.
+The box of a τ or muon as a length back from END: the τ box, or the μ box (a
+column depth) where the profile `prof` reaches it. Errors for other particles.
 """
-function _lepton_box_length(lepton::Particle)
+function _lepton_box_length(lepton::Particle, prof)
     a = abs(Int(lepton.pdg))
     a == 15 && return _tau_box(lepton.pdg, lepton.energy)
-    a == 13 && return uconvert(u"m", _muon_box(lepton.pdg, lepton.energy) / ROCK_DENSITY)
+    a == 13 && return _e_of_Xcd(prof, _muon_box(lepton.pdg, lepton.energy))
     error("_lepton_box_length: no box for $(lepton.pdg); expected a τ or a muon")
 end
 
 # =============================================================================
-# Column-depth profile along the ray (neutrino attenuation, PREM densities)
+# Column-depth profile along the ray
 # =============================================================================
-
-"""
-    compute_density_prem(intersections, earth, prem) -> Vector{density}
-
-Per-segment PREM density (g/cm³) along the intersection list. Segment `k`
-(between `intersections[k-1]` and `intersections[k]`, k ≥ 2) gets the PREM
-density evaluated at its midpoint radius via TauRunner's `get_density`. Element
-1 is a zero placeholder (the detector-point-to-END stub carries no medium).
-"""
-function compute_density_prem(intersections, earth, prem)
-    center = prem[1].center
-    R_earth_m = TR.radius(earth) / TR.units.meter   # outer radius, meters (numeric)
-    N = length(intersections)
-    ρ = Vector{typeof(1.0u"g/cm^3")}(undef, N)
-    ρ[1] = 0.0u"g/cm^3"
-    for k in 2:N
-        mid = 0.5 .* (intersections[k-1].point.point .+ intersections[k].point.point)
-        r_phys_m = ustrip(u"m", norm(mid - center.point))
-        r_norm = clamp(r_phys_m / R_earth_m, 0.0, 1.0)
-        ρ[k] = (TR.get_density(earth, r_norm) / TR.units.DENSITY_CONV) * u"g/cm^3"
-    end
-    return ρ
-end
 
 """
     _ColumnDepthProfile
@@ -131,7 +110,8 @@ end
 Piecewise-linear column-depth vs geometric-distance profile along the ray,
 both measured from END (`intersections[1]`). `e_bkpt[k]` is the geometric
 distance from END to `intersections[k]`; `Xcd[k]` the column depth from END to
-`intersections[k]`; `ρ[k]` the density of the segment ending at `intersections[k]`.
+`intersections[k]`; `ρ[k]` the density of the segment ending at `intersections[k]`
+(`ρ[1] = 0`: nothing lies between END and itself).
 """
 struct _ColumnDepthProfile
     e_bkpt::Vector{typeof(1.0u"m")}
@@ -141,18 +121,16 @@ struct _ColumnDepthProfile
     Xcd_total::typeof(1.0u"g/cm^2")
 end
 
-function _build_column_depth_profile(intersections, earth, prem, revd)
+"""
+    _build_column_depth_profile(intersections, prem, revd; earth = _tr_earth[]) -> _ColumnDepthProfile
+
+The column-depth profile of the backward-traced ray `revd` through
+`intersections`, from END outward, with the densities of [`segment_media`](@ref).
+"""
+function _build_column_depth_profile(intersections, prem, revd; earth = _tr_earth[])
     N = length(intersections)
-    ρ = compute_density_prem(intersections, earth, prem)
-    # PREM has no air: segments that `compute_density` reads as air (a valley
-    # between two ridges crossed by the ray) get the air density, as in
-    # `_run_proposal_segments` for the charged lepton.
-    rock_or_air = compute_density(intersections, revd)
-    for k in 2:N
-        if rock_or_air[k] == AIR_DENSITY
-            ρ[k] = AIR_DENSITY
-        end
-    end
+    ρ = [m.density for m in segment_media(first(intersections).point, intersections, revd, prem; earth)]
+    ρ[1] = 0.0u"g/cm^3"
     end_dist = intersections[1].distance
     e_bkpt = [uconvert(u"m", intersections[k].distance - end_dist) for k in 1:N]
     Xcd = Vector{typeof(1.0u"g/cm^2")}(undef, N)
@@ -171,6 +149,12 @@ function _e_of_Xcd(prof::_ColumnDepthProfile, Xrem)
     Xrem >= prof.Xcd_total && return prof.L_track
     k = searchsortedfirst(prof.Xcd, Xrem)          # first k with Xcd[k] >= Xrem
     return prof.e_bkpt[k-1] + uconvert(u"m", (Xrem - prof.Xcd[k-1]) / prof.ρ[k])
+end
+
+"Density of the profile's segment at geometric distance `e` from END."
+function _density_at(prof::_ColumnDepthProfile, e)
+    k = clamp(searchsortedfirst(prof.e_bkpt, e), 2, length(prof.e_bkpt))
+    return prof.ρ[k]
 end
 
 "Column depth from END corresponding to geometric distance `e` (from END)."
@@ -244,15 +228,16 @@ in the forced region from there to END.
   - ν_μ -> the μ box at the full neutrino energy (the largest μ box it can make);
   - ν_e -> `NU_E_STOP_LAMBDA_FRACTION` of its interaction length.
 
-The ν_τ and ν_μ stops are capped at the track.
+A stop at or beyond the Earth entry means the whole track is inside it: the
+neutrino is handed on where it entered.
 """
 function _neutrino_stop(p::Particle, tr_p, prof)
     a = abs(Int(p.pdg))
     if a == 16
         tau_box = _Xcd_of_e(prof, _tau_box(_charged_partner(p.pdg), p.energy))
-        return min(tau_box, NU_TAU_STOP_MAX_LAMBDA_FRACTION * _interaction_column_depth(tr_p), prof.Xcd_total)
+        return min(tau_box, NU_TAU_STOP_MAX_LAMBDA_FRACTION * _interaction_column_depth(tr_p))
     elseif a == 14
-        return min(_muon_box(_charged_partner(p.pdg), p.energy), prof.Xcd_total)
+        return _muon_box(_charged_partner(p.pdg), p.energy)
     else
         return NU_E_STOP_LAMBDA_FRACTION * _interaction_column_depth(tr_p)
     end
@@ -263,7 +248,7 @@ end
 # =============================================================================
 
 """
-    _neutrino_macrostep(p, prof, end_point, revd, trxs, rng) -> (final, pushes)
+    _neutrino_macrostep(p, prof, end_point, revd, trxs, rng) -> (final, pushes, ended)
 
 Advance a neutrino by one macro-step. At or past its stop ([`_neutrino_stop`](@ref))
 it is a final state as it stands. Otherwise draw the column depth to its next
@@ -271,7 +256,7 @@ interaction: if the stop comes first, move it to the stop, where it is a final
 state; else move it to the interaction point and interact once (a CC hands on its
 charged lepton, an NC the degraded neutrino, and a ν_e CC ends the chain).
 `final` is the neutrino at its stop, or `nothing`; `pushes` are the follow-on
-particles.
+particles; `ended` is `INJECTION_ABSORBED` when a ν_e CC ends the chain, else 0.
 """
 function _neutrino_macrostep(p::Particle{T}, prof, end_point, revd, trxs, rng) where {T}
     isfinite(ustrip(u"GeV", p.energy)) ||
@@ -282,7 +267,7 @@ function _neutrino_macrostep(p::Particle{T}, prof, end_point, revd, trxs, rng) w
     stop = _neutrino_stop(p, tr_p, prof)
 
     # 1. already at or past its stop -> exit as neutrino
-    Xrem <= stop && return (final = p, pushes = Particle{T}[])
+    Xrem <= stop && return (final = p, pushes = Particle{T}[], ended = 0)
 
     # 2. sample column-depth step to next interaction
     dX = _tr_column_depth(TR.get_proposed_depth_step(tr_p; rng = rng))
@@ -290,7 +275,7 @@ function _neutrino_macrostep(p::Particle{T}, prof, end_point, revd, trxs, rng) w
         # would reach its stop before interacting -> advance to the stop and exit
         e_edge = _e_of_Xcd(prof, stop)
         pos = e_edge * revd + end_point
-        return (final = Particle(p.pdg, p.energy, pos, p.direction), pushes = Particle{T}[])
+        return (final = Particle(p.pdg, p.energy, pos, p.direction), pushes = Particle{T}[], ended = 0)
     end
 
     # 3. interaction at the sampled depth
@@ -302,33 +287,38 @@ function _neutrino_macrostep(p::Particle{T}, prof, end_point, revd, trxs, rng) w
         # interact!(:CC) sets survived=false only for a ν_e CC: TauRunner marks the
         # electron partner dead (PROPOSAL absorbs electrons with no transport), so the
         # chain ends here with no final state.
-        tr_p.survived || return (final = nothing, pushes = Particle{T}[])
+        tr_p.survived || return (final = nothing, pushes = Particle{T}[], ended = INJECTION_ABSORBED)
         lepton = Particle(ParticleType(Int(tr_p.id)), _tr_energy(tr_p.energy), pos, p.direction)
-        return (final = nothing, pushes = Particle{T}[lepton])
+        return (final = nothing, pushes = Particle{T}[lepton], ended = 0)
     else
         TR.interact!(tr_p, :NC; rng = rng)
         nu = Particle(p.pdg, _tr_energy(tr_p.energy), pos, p.direction)
-        return (final = nothing, pushes = Particle{T}[nu])
+        return (final = nothing, pushes = Particle{T}[nu], ended = 0)
     end
 end
 
 """
-    _charged_macrostep(p, end_point, prem, bvh, rng = Random.default_rng()) -> (final, pushes)
+    _charged_macrostep(p, prof, end_point, prem, bvh, rng) -> (final, pushes, ended)
 
 Advance a charged lepton toward its box via bounded PROPOSAL transport. The box
-edge is [`_lepton_box_length`](@ref) back from END. Exit if already in the box (the lepton is a final state); else propagate
-to the box edge (`:reached_cap` → the lepton is a final state) or, if it decays en
-route, a tau spawns its regenerated ν_τ (polarized decay, drawn with `rng`: see
-[`_regenerated_tau_neutrino`](@ref)) while a muon is killed (the chain ends with no
-final state). `:no_medium` and `:exited` are culls; the latter is counted in
+edge is [`_lepton_box_length`](@ref) back from END. Exit if already in the box (the
+lepton is a final state); else propagate to the box edge (`:reached_cap` → the
+lepton is a final state) or, if it decays en route, a tau spawns its regenerated
+ν_τ (polarized decay, drawn with `rng`: see [`_regenerated_tau_neutrino`](@ref))
+while a muon is absorbed.
+
+`ended` is 0 unless the chain ends here with no final state: `INJECTION_ABSORBED`
+for a muon that decays (in practice, one that stops) and for a lepton made at rest,
+`INJECTION_TRACE_MISMATCH` when the lepton's own trace ends before its box
+(`:exited`) or crosses nothing (`:no_medium`). The last three are counted in
 [`propagation_anomalies`](@ref).
 """
-function _charged_macrostep(p::Particle{T}, end_point, prem, bvh, rng = Random.default_rng()) where {T}
+function _charged_macrostep(p::Particle{T}, prof, end_point, prem, bvh, rng) where {T}
     abspdg = abs(Int(p.pdg))
-    box = _lepton_box_length(p)
+    box = _lepton_box_length(p, prof)
 
     e_p = _dist_from_end(end_point, p.position)
-    e_p <= box && return (final = p, pushes = Particle{T}[])   # already in its box
+    e_p <= box && return (final = p, pushes = Particle{T}[], ended = 0)   # already in its box
 
     max_dist = e_p - box                         # geometric distance to box edge
     _, _, _, final_state, stop_reason =
@@ -337,23 +327,26 @@ function _charged_macrostep(p::Particle{T}, end_point, prem, bvh, rng = Random.d
     if stop_reason == :decayed
         if abspdg == 15
             # `final_state` is the τ at its decay point, with its energy there.
-            return (final = nothing, pushes = Particle{T}[_regenerated_tau_neutrino(final_state, rng)])
+            return (final = nothing, pushes = Particle{T}[_regenerated_tau_neutrino(final_state, rng)], ended = 0)
         else
-            # A muon that decays before its box is killed; we do not keep its ν_μ.
-            return (final = nothing, pushes = Particle{T}[])
+            # A muon that decays before its box (in practice: stops, and decays at
+            # rest) is absorbed; we do not keep its ν_μ.
+            return (final = nothing, pushes = Particle{T}[], ended = INJECTION_ABSORBED)
         end
     elseif stop_reason == :reached_cap
         # Reached the box edge -> this lepton is a final state.
-        return (final = final_state, pushes = Particle{T}[])
+        return (final = final_state, pushes = Particle{T}[], ended = 0)
     elseif stop_reason == :no_medium
-        # The lepton's forward ray crossed no medium (already in air/space): culled.
-        return (final = nothing, pushes = Particle{T}[])
+        # The lepton's own ray crosses nothing, although END lies ahead of it: its
+        # trace and the neutrino's disagree about the geometry. Cull and count.
+        _note_anomaly!(:no_medium)
+        return (final = nothing, pushes = Particle{T}[], ended = INJECTION_TRACE_MISMATCH)
     elseif stop_reason == :at_rest
         # Made at or near rest (a CC with y ≈ 1; see `_near_rest`): it decays (τ) or
         # stops (μ) where it is, and its products (≲ 1 GeV) can't make anything the
         # detector sees, so the chain ends here. Counted, like the culls.
         _note_anomaly!(:lepton_at_rest)
-        return (final = nothing, pushes = Particle{T}[])
+        return (final = nothing, pushes = Particle{T}[], ended = INJECTION_ABSORBED)
     else
         # :exited — the box edge precedes the ray exit by construction, and
         # `_run_proposal_segments` already forgives a sub-metre shortfall, so
@@ -361,7 +354,7 @@ function _charged_macrostep(p::Particle{T}, end_point, prem, bvh, rng = Random.d
         # genuinely disagree about the geometry. Cull and count; see the anomaly
         # accounting note at the top of this file for why this is not an error.
         _note_anomaly!(:segments_exhausted)
-        return (final = nothing, pushes = Particle{T}[])
+        return (final = nothing, pushes = Particle{T}[], ended = INJECTION_TRACE_MISMATCH)
     end
 end
 
@@ -370,12 +363,26 @@ end
 # =============================================================================
 
 """
-    propagate_through_the_earth!(particle, intersections, end_point, prem, bvh, seed=nothing) -> Vector{Particle}
+    _seed_event_rng(seed) -> MersenneTwister
+
+The random state of one injected event's propagation and forced interaction: a
+`MersenneTwister(seed)` for every draw made on the Julia side, returned, and
+PROPOSAL's RNG, a process-global singleton, seeded from the same `seed`.
+Injection is single-threaded; if that changes, PROPOSAL's calls need a lock.
+"""
+function _seed_event_rng(seed)
+    PP.set_random_seed(Int32(mod(seed, typemax(Int32))))
+    return Random.MersenneTwister(seed)
+end
+
+"""
+    propagate_through_the_earth!(particle, prof, end_point, prem, bvh, rng) -> (finals, ended)
 
 Propagate an injected neutrino from the Earth-entry point toward `end_point`
-(END), returning its final states: a neutrino that reached its stop without
-interacting, or a charged lepton that reached its box. A killed or absorbed
-chain contributes no final state.
+(END), returning its final states `finals`: a neutrino that reached its stop
+without interacting, or a charged lepton that reached its box. A chain that ends
+without one contributes no final state, and `ended` is the code of why
+(`INJECTION_ABSORBED` or `INJECTION_TRACE_MISMATCH`; 0 if no chain ended so).
 
 For the current leading chain this returns 0 or 1 final state; the caller
 (`_inject_neutrino_event_impl`) owns the NeutrinoInjection contract of a single
@@ -385,28 +392,28 @@ TauRunner cross-section/interaction primitives for neutrino stepping and PROPOSA
 explicit work stack: neutrino CC spawns a lepton, tau decay spawns a ν_τ
 (regeneration). The stack supports future multi-product interactions (hadronic
 showers, Glashow) that would return multiple final states.
+
+`prof` is the column-depth profile of the track ([`_build_column_depth_profile`](@ref)).
+A charged lepton made by an interaction starts at time zero and takes the time
+PROPOSAL gives it; neutrino times carry no meaning.
+Every draw is made with `rng`, and PROPOSAL's with its own RNG: seed both with
+[`_seed_event_rng`](@ref) for a reproducible chain.
 """
 function propagate_through_the_earth!(
     particle::Particle{T},
-    intersections,
+    prof::_ColumnDepthProfile,
     end_point,
     prem,
     bvh::BVHTree{T},
-    seed = nothing,
+    rng::AbstractRNG,
 ) where {T<:Real}
 
-    earth = _tr_earth[]
     trxs = _tr_xs[]
-    rng = isnothing(seed) ? Random.default_rng() : Random.MersenneTwister(seed)
-    # PROPOSAL's RNG is a process-global singleton; seed it here. Injection is
-    # single-threaded — if that changes, these charged-lepton calls need a lock.
-    PP.set_random_seed(isnothing(seed) ? rand(Int32) : Int32(mod(seed, typemax(Int32))))
-
     revd = reverse(particle.direction)
-    prof = _build_column_depth_profile(intersections, earth, prem, revd)
 
     stack = Particle{T}[particle]
     finals = Particle{T}[]
+    ended = 0
 
     iters = 0
     while !isempty(stack)
@@ -420,11 +427,12 @@ function propagate_through_the_earth!(
         p = pop!(stack)
         result = _is_neutrino(p.pdg) ?
             _neutrino_macrostep(p, prof, end_point, revd, trxs, rng) :
-            _charged_macrostep(p, end_point, prem, bvh, rng)
+            _charged_macrostep(p, prof, end_point, prem, bvh, rng)
 
         result.final !== nothing && push!(finals, result.final)
+        result.ended == 0 || (ended = result.ended)
         append!(stack, result.pushes)
     end
 
-    return finals
+    return (finals = finals, ended = ended)
 end

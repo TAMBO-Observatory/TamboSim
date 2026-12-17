@@ -846,11 +846,13 @@ function inject_neutrinos!(
         "no strategy injects ν_e yet.")
     haskey(config, "xs_location") && @warn "inject_neutrinos!: ignoring `xs_location`; " *
         "neutrino injection takes its cross sections from TauRunner. Remove it from the config."
-    E_max = _forced_energy_range()[2]                  # 1e12 GeV up to rounding
-    emax = config["emax"] * u"GeV"
-    emax <= E_max || emax ≈ E_max || error(
-        "inject_neutrinos!: emax = $(config["emax"]) GeV is above TauRunner's differential " *
-        "cross-section table (up to $E_max), where no interaction can be forced.")
+    if haskey(config, "emax")       # a missing key is reported where it is read
+        E_max = _forced_energy_range()[2]              # 1e12 GeV up to rounding
+        emax = config["emax"] * u"GeV"
+        emax <= E_max || emax ≈ E_max || error(
+            "inject_neutrinos!: emax = $(config["emax"]) GeV is above TauRunner's differential " *
+            "cross-section table (up to $E_max), where no interaction can be forced.")
+    end
     g_frame, m_frame, q_frames = _setup_injection(frames, config, prefix, "inject_neutrinos!")
     d_frame = m_frame.d_frame
 

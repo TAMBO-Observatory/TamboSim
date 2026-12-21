@@ -163,8 +163,11 @@ function run_injection_regression_tests()
         # 7.228 ± 0.02 was one seed's draw, ~1σ wide, and tripped on any RNG change).
         @test isapprox(r1.mean_log_e, 7.239, atol=0.05)
         @test isapprox(r1.frac_successful, 0.418, atol=0.02)
-        # Decimated mesh has gaps so more taus exit in air than with the full mesh
-        @test isapprox(r1.frac_in_air, 0.086, atol=0.01)
+        # Decimated mesh has gaps so more taus exit in air than with the full mesh.
+        # Almost all of these are forced vertices in segments compute_density reads as
+        # rock; forcing over the rest of the track from the neutrino's stop (deeper than
+        # the τ box at E_out) raised it from 0.081 to 0.090 (10-seed means, sd 0.003).
+        @test isapprox(r1.frac_in_air, 0.090, atol=0.01)
     end
 
     # ---- Gamma = 2.0 (steeper spectrum) ----
@@ -172,7 +175,8 @@ function run_injection_regression_tests()
         # Analytic <log10 E> for E^-2 on [3e5, 1e9] GeV is 5.9104 (sd 0.430, σ = 0.007).
         @test isapprox(r2.mean_log_e, 5.910, atol=0.02)
         @test isapprox(r2.frac_successful, 0.419, atol=0.02)
-        @test isapprox(r2.frac_in_air, 0.058, atol=0.01)
+        # 0.060 → 0.071 with the forcing over the rest of the track (see γ = 1).
+        @test isapprox(r2.frac_in_air, 0.071, atol=0.01)
     end
 
     # ---- Cross-gamma consistency ----

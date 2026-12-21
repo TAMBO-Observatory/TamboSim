@@ -280,7 +280,7 @@ function run_corsika_hits_tests()
         # EM rock budget is near-zero; muons may cross far more.
         @test em_rock < mu_rock
         # The muon rock budget is the energy-aware particle_rock_range.
-        @test mu_rock ≈ (particle_rock_range(100.0u"GeV", MuMinus) |> u"g/cm^2")
+        @test mu_rock ≈ (particle_rock_range(MuMinus, 100.0u"GeV") |> u"g/cm^2")
     end
 
 end

@@ -18,7 +18,7 @@ a finer energy-dependent treatment for the EM / hadron caps can come later.
 function _traceback_cap(p::Particle)
     p.pdg in (EMinus, EPlus, Gamma) && return (300.0u"m", 5.0u"g/cm^2")
     p.pdg in (MuMinus, MuPlus) &&
-        return (5.0u"km", particle_rock_range(p.energy, p.pdg) |> u"g/cm^2")
+        return (5.0u"km", particle_rock_range(p.pdg, p.energy) |> u"g/cm^2")
     return (1.0u"km", 100.0u"g/cm^2")   # hadrons and everything else
 end
 

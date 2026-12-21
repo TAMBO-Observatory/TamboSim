@@ -27,15 +27,74 @@ function proposal_propagate(
         error("PROPOSAL not available. Call init_proposal(config) first.")
     end
 
-    cs = particle.position.coordinate_system
-    ray = Ray(particle)
-    ixs = intersect_all(prem, bvh, ray)
-
     # Set random seed if provided
     seed = isnothing(seed) ? rand(Int32) : Int32(mod(seed, typemax(Int32)))
     PP.set_random_seed(seed)
 
-    densities = compute_density(ixs, particle.direction)
+    losses, continuous_e, secondaries, final_state, _ =
+        _run_proposal_segments(particle, prem, bvh)
+    return losses, continuous_e, secondaries, final_state
+end
+
+"""
+    _near_rest(particle) -> Bool
+
+Whether a charged lepton is too close to rest for PROPOSAL: its energy is below
+`_NEAR_REST_FACTOR` × its rest energy. Just below the rest energy PROPOSAL throws
+("Root must be bracketed in Bisection method!"); just above it, a decay comes back with
+NaN energies (seen up to ~1.3 % above for τ and ~4 % for μ). TauRunner sets a CC lepton's
+energy with a 1 GeV floor, not the lepton mass, so a CC with y ≈ 1 can make such a τ.
+"""
+_near_rest(p::Particle) =
+    p.energy < _NEAR_REST_FACTOR * uconvert(u"GeV", particle_mass(p.pdg) * speedoflight^2)
+const _NEAR_REST_FACTOR = 1.1
+
+# A segment list and a caller-supplied `max_distance` are usually two independent
+# traces of the same geometry, so the segments can fall a hair short of the cap.
+# Anything under this counts as having reached it rather than as exhaustion.
+const _SEGMENT_CAP_TOL = 1.0u"m"
+
+"""
+    _run_proposal_segments(particle, prem, bvh; max_distance=nothing, deep=false)
+        -> (losses, continuous_e, secondaries, final_state, stop_reason)
+
+Step `particle` forward through the segments its trajectory crosses, propagating
+each with the PROPOSAL propagator for its medium ([`segment_media`](@ref)): with
+the cuts of `init_proposal`'s config, or the deep leg's coarse cuts if `deep`
+(see [`_propagator`](@ref)).
+
+If `max_distance` (a length) is given, propagation stops once the cumulative
+propagated distance reaches it — in injection, the edge of the lepton's box.
+`stop_reason` is one of:
+
+- `:decayed`      — PROPOSAL reported a decay; `secondaries` holds the products.
+- `:reached_cap`  — hit `max_distance` without decaying (only when bounded).
+- `:exited`       — traversed every segment to the trajectory exit without
+                    decaying or hitting the cap.
+- `:no_medium`    — the trajectory crossed no medium at all (empty segment list);
+                    `final_state` is a null `Particle`.
+- `:at_rest`      — the lepton started at or near rest (`_near_rest`), so it was not
+                    propagated: `final_state` is the particle as given, nothing else.
+
+A τ whose energy or decay products come back from PROPOSAL non-finite is an error,
+never passed on.
+"""
+function _run_proposal_segments(
+    particle::Particle{T},
+    prem,
+    bvh::BVHTree{T};
+    max_distance::Union{Nothing,Quantity}=nothing,
+    deep::Bool=false,
+) where {T<:Real}
+    # A lepton at or near rest decays (τ) or stops (μ) where it is, and PROPOSAL can't
+    # take one: see `_near_rest`. Nothing it makes can reach the detector, so stop it here.
+    _near_rest(particle) && return Particle{T}[], 0.0u"GeV", Particle{T}[], particle, :at_rest
+
+    cs = particle.position.coordinate_system
+    ray = Ray(particle)
+    ixs = intersect_all(prem, bvh, ray)
+
+    media = segment_media(particle.position, ixs, particle.direction, prem)
     lengths = compute_lengths(ixs)
     lepton_id = Int(particle.pdg)
 
@@ -49,11 +108,25 @@ function proposal_propagate(
     # Null particle by default. If `ixs` is empty (particle already in air),
     # the loop below never runs and we signal a culled event via NaN energy.
     final_state = Particle(T)
+    stop_reason = :no_medium   # no segments crossed (loop body never runs)
 
-    for (l, density) in zip(lengths, densities)
-        medium = density > 1u"g/cm^3" ? "StandardRock" : "Air"
+    for (idx, (l, medium)) in enumerate(zip(lengths, media))
+        # Under a distance cap, the cap may fall inside this segment.
+        seg_len = l
+        capped_here = false
+        if max_distance !== nothing
+            remaining = max_distance - accrued_d
+            if remaining <= 0.0u"m"
+                stop_reason = :reached_cap
+                break
+            end
+            if remaining <= l
+                seg_len = remaining
+                capped_here = true
+            end
+        end
 
-        propagator = _propagator_cache[(lepton_id, medium)]
+        propagator = _propagator(lepton_id, medium; deep)
 
         # Create PROPOSAL particle state
         # PROPOSAL uses MeV for energy and cm for distance
@@ -69,12 +142,18 @@ function proposal_propagate(
         )
 
         # Propagate through this segment
-        max_distance = ustrip(l |> u"cm")
-        propped_result = PP.propagate(propagator, state; max_distance=max_distance, min_energy=0.0)
+        max_dist_cm = ustrip(seg_len |> u"cm")
+        propped_result = PP.propagate(propagator, state; max_distance=max_dist_cm, min_energy=0.0)
 
         # Get final state
         pp_final_state = PP.get_final_state(propped_result)
         current_e = PP.get_energy(pp_final_state) * u"MeV"
+        # A τ's energy carries on into the regeneration chain or to CORSIKA: never let
+        # a NaN through. (A μ that ranges out sometimes decays at rest with NaN products,
+        # but nothing downstream uses a μ's decay.)
+        abs(lepton_id) == 15 && !isfinite(ustrip(current_e)) &&
+            error("_run_proposal_segments: PROPOSAL returned τ energy $current_e " *
+                  "(started at $(particle.energy), segment $idx)")
 
         # Process stochastic losses
         n_stochastic = PP.get_stochastic_losses_count(propped_result)
@@ -121,6 +200,9 @@ function proposal_propagate(
                 dx_arr, dy_arr, dz_arr
             )
 
+            abs(lepton_id) == 15 && !all(isfinite, @view energies_arr[1:n_products]) &&
+                error("_run_proposal_segments: PROPOSAL returned τ decay products with " *
+                      "energies $(energies_arr[1:n_products]) MeV (τ started at $(particle.energy))")
             for j in 1:n_products
                 dp_dir = Direction([dx_arr[j], dy_arr[j], dz_arr[j]], cs)
                 dp = Particle(
@@ -132,14 +214,28 @@ function proposal_propagate(
                 )
                 push!(secondaries, dp)
             end
+            stop_reason = :decayed
             break
         end
 
-        accrued_d += PP.get_propagated_distance(pp_final_state) * u"cm"
-        accrued_t += T(PP.get_time(pp_final_state)) * u"s"
+        accrued_d = final_dist
+        accrued_t = final_t
+
+        if capped_here
+            stop_reason = :reached_cap
+            break
+        end
+
+        stop_reason = :exited   # a full segment traversed; loop completion => exhaustion
     end
 
-    return losses, continuous_e, secondaries, final_state
+    # See `_SEGMENT_CAP_TOL`: don't report exhaustion when we effectively arrived.
+    if max_distance !== nothing && stop_reason == :exited &&
+       (max_distance - accrued_d) <= _SEGMENT_CAP_TOL
+        stop_reason = :reached_cap
+    end
+
+    return losses, continuous_e, secondaries, final_state, stop_reason
 end
 
 """
@@ -177,11 +273,9 @@ contain `inkey` and writing four new keys per event:
 - `inkey::String`: which Q-frame key carries the input lepton state.
   Default `"injection_final_state"`.
 
-Q frames whose `inkey` particle has total energy at or below the
-particle's rest energy (`particle_mass(pdg) * c²`) are skipped with a
-warning: PROPOSAL requires kinetic energy > 0. The threshold is
-per-PDG, so the same call can correctly handle electron, muon, and
-tau injections.
+Q frames whose `inkey` lepton is too close to rest for PROPOSAL (below
+1.1 × its rest energy; see `_near_rest`, the threshold injection uses too) are
+skipped with a warning.
 
 Q frames whose lepton's forward trajectory crosses no medium — it has
 already exited all PREM layers and the topography mesh (e.g. a very
@@ -219,9 +313,8 @@ function proposal_propagation!(
     @llama_showprogress "Propagating" for frame in q_frames
         haskey(frame, inkey) || continue
         final_state = frame[inkey]
-        rest_energy = particle_mass(final_state.pdg) * speedoflight^2
-        if final_state.energy <= rest_energy
-            @warn "Skipping Q frame: $(final_state.pdg) energy $(final_state.energy) ≤ rest energy $(rest_energy)" maxlog=5
+        if _near_rest(final_state)
+            @warn "Skipping Q frame: $(final_state.pdg) energy $(final_state.energy) is too close to rest for PROPOSAL" maxlog=5
             continue
         end
         ls, contls, decay_products, propped_state = proposal_propagate(

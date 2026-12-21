@@ -1,4 +1,5 @@
 include("testsetup.jl")
+import TamboSim: EMinus   # used below; don't rely on another suite having imported it
 """
 Tests for the top-level simulation API:
   - inject!            frame creation, parent wiring, config storage
@@ -9,9 +10,6 @@ Tests for the top-level simulation API:
 
 const GEOMETRY_PATH = joinpath(get(ENV, "TAMBOSIM_PATH", joinpath(@__DIR__, "..")),
                                "resources", "geometry", "colca_valley_3000.jld2")
-const XS_PATH = joinpath(get(ENV, "TAMBOSIM_PATH", joinpath(@__DIR__, "..")),
-                         "resources", "cross_section_tables",
-                         "cross_sections.h5:CSMS_nutau")
 
 function _injection_config(; nevent=10)
     Dict{String,Any}(
@@ -26,7 +24,6 @@ function _injection_config(; nevent=10)
         "thetamax"    => 117.0,
         "phimin"      => 90.0,
         "phimax"      => 290.0,
-        "xs_location" => XS_PATH,
     )
 end
 
@@ -37,6 +34,8 @@ function run_simulation_api_tests()
         test_inject_q_frame_parents()
         test_inject_custom_prefix()
         test_inject_missing_nevent_errors()
+        test_inject_ignores_xs_location()
+        test_inject_flavor_matches_strategy()
         test_inject_missing_strategy_errors()
         test_inject_unknown_strategy_errors()
         test_inject_dispatches_to_protons()
@@ -127,6 +126,35 @@ function test_inject_missing_nevent_errors()
     frames = load_frames(GEOMETRY_PATH)
     bad_config = Dict{String,Any}("strategy" => "NeutrinoInjection", "pdg" => 16)
     @test_throws ErrorException inject!(frames, bad_config)
+end
+
+function test_inject_ignores_xs_location()
+    # Injection takes its cross sections from TauRunner; old configs that still
+    # name a table get a warning, and the table is never opened.
+    frames = load_frames(GEOMETRY_PATH)
+    config = merge(_injection_config(nevent=1),
+                   Dict{String,Any}("xs_location" => "no/such/table.h5:none"))
+    @test_logs (:warn, r"ignoring `xs_location`") match_mode=:any inject!(frames, config)
+end
+
+function test_inject_flavor_matches_strategy()
+    # NeutrinoInjection hands CORSIKA a τ's decay products, MuonNeutrinoInjection the
+    # muon itself: each runs one flavor, and says so before adding any frame.
+    frames = load_frames(GEOMETRY_PATH)
+    n_frames = length(frames)
+    msg(e) = sprint(showerror, e)
+    for (strategy, pdg) in (("NeutrinoInjection", 14), ("NeutrinoInjection", 12),
+                            ("MuonNeutrinoInjection", 16), ("MuonNeutrinoInjection", -12))
+        config = merge(_injection_config(nevent=1), Dict{String,Any}("strategy" => strategy, "pdg" => pdg))
+        err = try inject!(frames, config); nothing catch e; e end
+        @test err isa ErrorException
+        @test occursin("MuonNeutrinoInjection", msg(err)) && occursin("ν_e", msg(err))
+    end
+    @test length(frames) == n_frames
+    # Antineutrinos of the right flavor are fine.
+    config = merge(_injection_config(nevent=1), Dict{String,Any}("pdg" => -16))
+    inject!(frames, config)
+    @test length(frames) > n_frames
 end
 
 function test_inject_missing_strategy_errors()
@@ -275,8 +303,8 @@ function test_proposal_skips_below_rest_energy()
 
     # Replace one Q frame's injection_final_state with a sub-rest-energy
     # electron (0.1 MeV total energy < 0.511 MeV rest energy). The guard
-    # should skip it with a warning while leaving normal-energy frames
-    # propagated as usual.
+    # (`_near_rest`, shared with injection) should skip it with a warning
+    # while leaving normal-energy frames propagated as usual.
     target = first(q_frames)
     orig = target["injection_final_state"]
     target["injection_final_state"] = Particle(EMinus, 0.1u"MeV", orig.position, orig.direction)
@@ -289,7 +317,7 @@ function test_proposal_skips_below_rest_energy()
                                       "resources", "proposal_tables"),
     )
 
-    @test_logs (:warn, r"rest energy") match_mode=:any proposal_propagation!(frames, proposal_config)
+    @test_logs (:warn, r"too close to rest") match_mode=:any proposal_propagation!(frames, proposal_config)
 
     # The mutated low-energy Q frame must not gain proposal output keys.
     @test !haskey(target, "proposal_final_state")
@@ -428,11 +456,11 @@ function test_relativize_nested_dict()
     pkg_root = get_tambosim_path()
     d = Dict{String,Any}(
         "injection" => Dict{String,Any}(
-            "xs_location" => "_TAMBOSIM_PATH_/resources/xs.h5"
+            "tablespath" => "_TAMBOSIM_PATH_/resources/proposal_tables"
         )
     )
     relativize!(d)
-    @test d["injection"]["xs_location"] == "$pkg_root/resources/xs.h5"
+    @test d["injection"]["tablespath"] == "$pkg_root/resources/proposal_tables"
 end
 
 function test_relativize_non_string_value_untouched()

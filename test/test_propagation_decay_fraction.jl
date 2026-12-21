@@ -10,7 +10,7 @@ Uses fixed random seeds for deterministic reproducibility.
 """
 
 import TamboSim: UnitfulPowerLawSampler, UniformAngularSampler, CoordinateSystem,
-              precompute_detector_properties, inject_neutrino_event, CrossSection,
+              precompute_detector_properties, inject_neutrino_event,
               init_proposal, proposal_propagate, is_proposal_available
 
 """
@@ -30,7 +30,6 @@ end
 
 function run_propagation_decay_fraction_tests()
     geometry_path = get_tambosim_path() * "/resources/geometry/colca_valley_3000.jld2"
-    xs_path = get_tambosim_path() * "/resources/cross_section_tables/cross_sections.h5:CSMS_nutau"
 
     frames_geo = load_frames(geometry_path)
     g_frame = TamboSim._get_last_frame(frames_geo, 'G')
@@ -41,9 +40,12 @@ function run_propagation_decay_fraction_tests()
     topography      = g_frame["topography"]
     detector_region = d_frame["detector_region"]
 
-    xs = CrossSection(xs_path)
     detector_props = precompute_detector_properties(topography, detector_region)
     as = UniformAngularSampler(deg2rad(0.0), deg2rad(117.0), deg2rad(90.0), deg2rad(290.0))
+
+    # PROPOSAL must be initialized before injection (the through-Earth step uses it
+    # for charged-lepton transport).
+    init_proposal(Dict("tablespath" => get_tambosim_path() * "/resources/proposal_tables", "vcut" => 0.5))
 
     # Phase 1: inject events and collect successful final states
     n_events = 1000
@@ -52,8 +54,8 @@ function run_propagation_decay_fraction_tests()
     pl = UnitfulPowerLawSampler(gamma, 3e5u"GeV", 1e9u"GeV")
 
     Random.seed!(seed)
-    # taurunner_interface drives PROPOSAL's C++ propagator during Earth transit,
-    # which advances PROPOSAL's own RNG. Seed it here too so this phase is
+    # The through-Earth propagation drives PROPOSAL's C++ propagator, which
+    # advances PROPOSAL's own RNG. Seed it here too so this phase is
     # deterministic regardless of what earlier testsets left it in.
     TamboSim.PP.set_random_seed(Int32(seed))
     fstates = Particle{Float64}[]
@@ -61,7 +63,7 @@ function run_propagation_decay_fraction_tests()
     for _ in 1:n_events
         tr_seed = rand(UInt32)
         istate, cstate, fstate, wp = inject_neutrino_event(
-            16, prem, bvh, cs, detector_region, as, pl, xs, detector_props; tr_seed=tr_seed
+            16, prem, bvh, cs, detector_region, as, pl, detector_props; tr_seed=tr_seed
         )
         n_injected += 1
         if !isnan(fstate.energy)

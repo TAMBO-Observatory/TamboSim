@@ -35,8 +35,6 @@ config = Dict{String,Any}(
     "thetamax"    => 117.0,
     "phimin"      => 90.0,
     "phimax"      => 290.0,
-    "xs_location" => joinpath(tambo_path, "resources", "cross_section_tables",
-                              "cross_sections.h5:CSMS_nutau"),
 )
 
 frames = load_frames(geometry_file)

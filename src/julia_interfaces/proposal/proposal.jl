@@ -12,8 +12,57 @@ using JSON3
 const _proposal_available = Ref(false)
 const _proposal_initialized = Ref(false)
 
-# Cached propagators for different particle types and media
+# Propagators with the cuts of `init_proposal`'s config, one per lepton and medium at
+# its nominal density, built by `init_proposal`.
 const _propagator_cache = Dict{Tuple{Int, String}, Any}()
+
+# Every other propagator `_propagator` hands out, built on first use: those with the
+# deep leg's cuts, and those for rock at PREM's density. Keyed by
+# (deep, lepton_id, medium name, density in g/cm³). Interpolation tables depend only
+# on the medium's composition and the cuts, so only the first propagator per medium
+# and set of cuts builds tables; the rest take ~0.1 s each. Lazy also means
+# `init_proposal` does not need TauRunner's Earth to exist yet.
+const _lazy_propagator_cache = Dict{Tuple{Bool, Int, String, Float64}, Any}()
+
+# The deep leg of neutrino injection, which carries charged leptons through the
+# Earth toward their box, uses coarse energy-scaling cuts (absolute e_cut disabled,
+# v_cut = 1e-3, matching TauRunner).
+const _DEEP_ECUT = -1      # GeV; negative => absolute cut disabled (v_cut governs)
+const _DEEP_VCUT = 1e-3
+const _DEEP_CONT_RAND = true
+
+# The cuts and cross-section parametrizations of `init_proposal`'s config, for the
+# propagators built later.
+const _config_cuts = Ref{Any}(nothing)
+const _init_cross_sections = Ref{Any}(nothing)
+
+"""
+    PROPOSAL_DENSITY_DIGITS = 2
+
+Densities of rock in PREM are rounded to this many decimals in g/cm³ (to 0.01 g/cm³)
+before a propagator is built for them, so the number of propagators stays bounded.
+"""
+const PROPOSAL_DENSITY_DIGITS = 2
+
+"""
+    _propagator(lepton_id, medium::Medium; deep = false) -> propagator
+
+PROPOSAL propagator for `lepton_id` in `medium`: with the cuts of `init_proposal`'s
+config, or with the deep leg's coarse cuts if `deep`. PROPOSAL's medium is
+`medium.name`, which sets the composition, at the density `medium.density`
+(rounded to `PROPOSAL_DENSITY_DIGITS` decimals for rock in PREM).
+"""
+function _propagator(lepton_id::Int, m::Medium; deep::Bool = false)
+    !deep && is_nominal(m) && return _propagator_cache[(lepton_id, m.name)]
+    ρ = ustrip(u"g/cm^3", m.density)
+    is_nominal(m) || (ρ = round(ρ; digits = PROPOSAL_DENSITY_DIGITS))
+    return get!(_lazy_propagator_cache, (deep, lepton_id, m.name, ρ)) do
+        ecut, vcut, cont = deep ? (_DEEP_ECUT, _DEEP_VCUT, _DEEP_CONT_RAND) : _config_cuts[]
+        path = generate_config(lepton_id, m.name, ecut, vcut, cont;
+                               cross_sections = _init_cross_sections[], mass_density = ρ)
+        create_propagator(lepton_id, path)
+    end
+end
 
 # Config file paths (generated at runtime)
 const _config_dir = Ref{String}("")
@@ -76,14 +125,10 @@ function init_proposal(config)
 
     _proposal_available[] = true
 
-    # Set tables directory. ENV["PROPOSAL_TABLES_PATH"] must be set before calling
-    # _sync_taurunner_to_proposal_path! so TauRunner's SphericalBodyPropagator bakes
-    # in the correct path when it is rebuilt.
+    # Set tables directory.
     _config_dir[] = get(config, "tablespath", joinpath(get(ENV, "TAMBO_DATA_PATH", tempdir()), "proposal_tables"))
     mkpath(_config_dir[])
     PP.set_tables_path(_config_dir[])
-    ENV["PROPOSAL_TABLES_PATH"] = _config_dir[]
-    _sync_taurunner_to_proposal_path!()
 
     # Generate and cache propagators for all particle types and media
     pdg_lepton_ids = [11, 13, 15, -11, -13, -15]
@@ -108,6 +153,13 @@ function init_proposal(config)
         "photo" => Dict("parametrization" => photo_param, "shadow" => photo_shadow)
     )
 
+    # The other propagators are built on demand by `_propagator`; stash what they
+    # need. Clear their cache so a re-init cannot serve propagators built with a
+    # previous call's cuts or cross sections.
+    _config_cuts[] = (ecut, vcut, do_continuous)
+    _init_cross_sections[] = cross_sections
+    empty!(_lazy_propagator_cache)
+
     for lepton_id in pdg_lepton_ids
         for medium in media
             config_path = generate_config(lepton_id, medium, ecut, vcut, do_continuous; cross_sections=cross_sections)
@@ -120,20 +172,49 @@ function init_proposal(config)
 end
 
 """
-    generate_config(lepton_id, medium, ecut, vcut, do_continuous; cross_sections=nothing) -> String
+    generate_config(lepton_id, medium, ecut, vcut, do_continuous; cross_sections=nothing,
+                    mass_density=nothing) -> String
 
 Generates a PROPOSAL configuration JSON file for the given parameters.
+
+`mass_density` (g/cm³), when given, is written as a homogeneous
+`density_distribution` override on the sector, so the medium supplies the
+composition while the density comes from the caller. This is how rock in PREM,
+whose density is nothing like StandardRock's nominal 2.65 g/cm³, is represented,
+as TauRunner's own `generate_sphere_config` does.
+Interpolation tables depend on composition and cuts but not on this override, so
+overridden propagators reuse the tables built for the nominal one.
 
 # Returns
 - Path to the generated configuration file.
 """
-function generate_config(lepton_id::Int, medium::String, ecut::Real, vcut::Real, do_continuous::Bool; cross_sections=nothing)
+function generate_config(
+    lepton_id::Int, medium::String, ecut::Real, vcut::Real, do_continuous::Bool;
+    cross_sections=nothing, mass_density=nothing
+)
     # Map medium name to PROPOSAL format
     medium_name = lowercase(medium)
     if medium_name == "standardrock"
         medium_name = "standardrock"
     elseif medium_name == "air"
         medium_name = "air"
+    end
+
+    sector = Dict{String,Any}(
+        "medium" => medium_name,
+        "geometries" => [
+            Dict(
+                "hierarchy" => 0,
+                "shape" => "sphere",
+                "origin" => [0, 0, 0],
+                "outer_radius" => 1e20
+            )
+        ]
+    )
+
+    if mass_density !== nothing
+        sector["density_distribution"] =
+            Dict("type" => "homogeneous", "mass_density" => Float64(mass_density))
     end
 
     config = Dict(
@@ -145,34 +226,35 @@ function generate_config(lepton_id::Int, medium::String, ecut::Real, vcut::Real,
             ),
             "tablesdir" => _config_dir[]
         ),
-        "sectors" => [
-            Dict(
-                "medium" => medium_name,
-                "geometries" => [
-                    Dict(
-                        "hierarchy" => 0,
-                        "shape" => "sphere",
-                        "origin" => [0, 0, 0],
-                        "outer_radius" => 1e20
-                    )
-                ]
-            )
-        ]
+        "sectors" => [sector]
     )
 
     if cross_sections !== nothing
         config["CrossSections"] = cross_sections
     end
 
-    # Write config to a temp dir (not _config_dir[], which may be read-only)
-    particle_name = pdg_to_name(lepton_id)
-    config_filename = "proposal_config_$(particle_name)_$(medium).json"
-    config_path = joinpath(tempdir(), config_filename)
-
-    open(config_path, "w") do io
-        JSON3.write(io, config)
+    # Write config to a temp dir (not _config_dir[], which may be read-only), shared
+    # by every job on the machine. The filename carries a hash of the whole config,
+    # so two configs that differ in anything (cuts, density, cross sections, tables
+    # directory) never share a path; and the file is written under another name and
+    # moved into place, so a job never reads one half-written by another.
+    json = JSON3.write(config)
+    config_path = joinpath(tempdir(), "proposal_config_$(pdg_to_name(lepton_id))_$(medium)_" *
+                                      "$(string(hash(json), base = 16)).json")
+    if !isfile(config_path)
+        tmp, io = mktemp(tempdir())
+        write(io, json)
+        close(io)
+        chmod(tmp, 0o644)   # mktemp makes it 0600; other users' jobs on the node read it too
+        # Before Julia 1.12, `mv(...; force = true)` deletes an existing destination
+        # before renaming, so a job could find the file missing in between; a plain
+        # rename replaces it atomically.
+        if VERSION < v"1.12"
+            Base.Filesystem.rename(tmp, config_path)
+        else
+            mv(tmp, config_path; force = true)
+        end
     end
-
     return config_path
 end
 

@@ -115,6 +115,10 @@ Stamps each handled Q frame with
 `q["corsika_hits"]::Vector{NamedTuple}` of
 `(particle::Particle, module_index::Int, weight::Float64)` entries —
 one per particle that intersected a detector OBB.
+
+Also records, at `m["provenance"][prefix]`, the running TamboSim version
+(`"tambosim"`) and the distinct `tambo_shower` builds that made the showers
+(`"corsika_build"`, from each shower's `provenance.yaml`).
 """
 function read_corsika_hits!(
     frames::TamboFrames,
@@ -147,9 +151,16 @@ function read_corsika_hits!(
     HitRec = NamedTuple{(:particle, :module_index, :weight),
                        Tuple{Particle{Float64}, Int, Float64}}
 
+    # Per-Q provenance.yaml contents, merged after the loop (see _merge_corsika_builds).
+    shower_builds = [Set{Any}() for _ in eachindex(frames.q_frames)]
+
     Threads.@threads :dynamic for i in eachindex(frames.q_frames)
         q = frames.q_frames[i]
         haskey(q, "corsika_directories") || continue
+        for sd in q["corsika_directories"]
+            b = _shower_build(sd)
+            isnothing(b) || push!(shower_builds[i], b)
+        end
         event_dirs = unique(dirname.(q["corsika_directories"]))
 
         hits = HitRec[]
@@ -168,5 +179,50 @@ function read_corsika_hits!(
         end
         q["corsika_hits"] = hits
     end
+    _stamp_provenance!(m_frame, prefix;
+                       corsika_build=_merge_corsika_builds(reduce(union!, shower_builds; init=Set{Any}())))
     return nothing
+end
+
+"""
+    _shower_build(shower_dir::String) -> Union{String, Symbol, Nothing}
+
+Raw `provenance.yaml` contents of one completed shower, `:missing` if the
+shower predates `tambo_shower` writing that file, or `nothing` if the shower
+did not complete. Completion uses the same `particles/summary.yaml` sentinel
+as [`read_corsika_mesh`](@ref), so a job that died early is not mistaken for
+an older build.
+"""
+function _shower_build(shower_dir::String)
+    isfile(joinpath(shower_dir, "particles", "summary.yaml")) || return nothing
+    f = joinpath(shower_dir, "provenance.yaml")
+    return isfile(f) ? read(f, String) : :missing
+end
+
+"""
+    _merge_corsika_builds(raw) -> Vector{Any}
+
+Parse the distinct [`_shower_build`](@ref) results into the list stamped at
+`m["provenance"]["corsika_hits"]["corsika_build"]`: one `Dict` per distinct
+`tambo_shower` build, `"unknown"` for showers written before `provenance.yaml`
+existed, and `"unreadable"` for a file that does not parse to a mapping. Warns
+when the showers were made by more than one build.
+"""
+function _merge_corsika_builds(raw)
+    builds = Any[]
+    for r in sort!(collect(raw); by=string)
+        b = if r === :missing
+            "unknown"
+        else
+            parsed = try
+                YAML.load(r; dicttype=Dict{String,Any})
+            catch
+                nothing
+            end
+            parsed isa Dict ? parsed : "unreadable"
+        end
+        b in builds || push!(builds, b)
+    end
+    length(builds) > 1 && @warn "read_corsika_hits!: showers were made by more than one tambo_shower build" builds
+    return builds
 end

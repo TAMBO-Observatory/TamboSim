@@ -17,7 +17,7 @@ examples/
 ├── templates/      edit constants, run as a script or CLI
 ├── resources/      small precomputed assets (committed)
 ├── output/         where templates write results (gitignored)
-└── _internal/      TamboSim-collab batch ops; not curated examples
+└── _internal/      maintenance scripts for the shipped artifacts; not curated examples
 ```
 
 Both subdirectories are numbered by concept complexity
@@ -37,11 +37,12 @@ If you're new to TamboSim entirely, **start with `interactive/1_frame_usage.jl`*
 
 ## Interactive walkthroughs
 
-These are read-only explorations of the TamboSim API. Every file loads
-the canonical example output (`resources/example_output.jld2` — a small
-precomputed run of 50 nu_tau CC events through inject + PROPOSAL, no
-CORSIKA), so the walkthroughs work on a fresh checkout without your
-having to regenerate any artifacts first.
+These are read-only explorations of the TamboSim API. Walkthroughs 1, 2,
+5 and 6 load the canonical example output (`resources/example_output.jld2`
+— a small precomputed run of 50 nu_tau CC events through inject +
+PROPOSAL, no CORSIKA); 3 and 4 regenerate the same run live, and 7 uses
+only the geometry. So the walkthroughs work on a fresh checkout without
+your having to regenerate any artifacts first.
 
 | File | Role |
 |---|---|
@@ -67,18 +68,19 @@ directory.
    geometry/<name>.jld2     (overwrites)         injected.jld2   propagated.jld2     corsika_ready.jld2 + corsika/   (overwrites)
 ```
 
-By default, every template loads its geometry from
+Templates 3–6 load the geometry named by the config's `[geometry]
+geometry_path`, which in every shipped config is
 `resources/geometry/colca_valley_3000.jld2` (the canonical Colca-valley
 site). To use your own site instead, pass `--geometry` — and if you
 don't have a site yet, templates 1 and 2 will build one for you.
 
 | File | Role |
 |---|---|
-| [`1_create_geometry.jl`](templates/1_create_geometry.jl) | build a TamboSim geometry HDF5 + PLY + GCD-bundle JLD2 from a flat-square placeholder terrain. Replace `build_terrain_patch` with a DEM-interpolating function for real topography |
+| [`1_create_geometry.jl`](templates/1_create_geometry.jl) | build a TamboSim GCD-bundle JLD2 (HDF5 and PLY exports are optional, commented out in the script) from a flat-square placeholder terrain. Replace `build_terrain_patch` with a DEM-interpolating function for real topography |
 | [`2_create_detector.jl`](templates/2_create_detector.jl) | place detector OBBs on a single GC bundle (hex grid + slope filter), write back to the D frame |
 | [`3_inject.jl`](templates/3_inject.jl) | wraps `inject!`. Loads geometry + `[injection]` config, samples primaries, writes Q frames with injection states + the per-event `phase_space_point` consumed by `oneweights` |
 | [`4_propagate.jl`](templates/4_propagate.jl) | wraps `proposal_propagation!`. Loads inject output, propagates leptons through PROPOSAL, optionally drops events that range out inside the mountain |
-| [`5_run_corsika.jl`](templates/5_run_corsika.jl) | wraps `corsika_run!`. For each surviving propagation event, dispatches a `tambo_shower` job per non-neutrino decay product. Set `executor = "run_sbatch"` (with `executor_sbatch_prefix`) or `executor = "dump_to_file"` in the `[corsika]` TOML for cluster / external-scheduler dispatch |
+| [`5_run_corsika.jl`](templates/5_run_corsika.jl) | wraps `corsika_run!`. For each surviving propagation event, dispatches a `tambo_shower` job per shower-eligible particle (each non-neutrino decay product for `NeutrinoInjection`, the CC muon for `MuonNeutrinoInjection`, the primary for `CosmicRayInjection`). Set `executor = "run_sbatch"` (with `executor_sbatch_prefix`) or `executor = "dump_to_file"` in the `[corsika]` TOML for cluster / external-scheduler dispatch |
 | [`6_corsika_hits.jl`](templates/6_corsika_hits.jl) | reads CORSIKA output dirs, projects each shower particle onto the detector OBBs, writes `corsika_hits` per Q frame |
 
 Note that `6_corsika_hits.jl` is the only template that requires
@@ -91,14 +93,15 @@ need the `detector_region` and `detector_bvh` keys that
 
 `resources/example_output.jld2` is a small precomputed pipeline output
 (50 nu_tau CC events through inject + PROPOSAL, fixed seed 1234)
-that all of the interactive walkthroughs load. If the on-disk schema
+that interactive walkthroughs 1, 2, 5 and 6 load. If the on-disk schema
 ever changes, you can regenerate it with
 `_internal/make_example_output.jl`.
 
 The canonical Colca-valley geometry lives one level up, at
 `resources/geometry/colca_valley_3000.jld2` — in the TamboSim package's
-shared `resources/`, not under `examples/`. It's the default
-`--geometry` input for templates 3–6.
+shared `resources/`, not under `examples/`. The shipped configs'
+`[geometry] geometry_path` points at it, so templates 3–6 use it unless
+you pass `--geometry`.
 
 ## What's not here
 
@@ -106,9 +109,8 @@ shared `resources/`, not under `examples/`. It's the default
   anything until `tambo_shower` is built — see
   [`src/corsika/tambo_shower/src/README.md`](../src/corsika/tambo_shower/src/README.md)
   for the build instructions.
-- **The `_internal/` directory.** These are scripts the TamboSim
-  collaboration uses for batch geometry surveys and example-artifact
-  regeneration. They aren't curated examples, so feel free to ignore
+- **The `_internal/` directory.** These are scripts that regenerate the
+  shipped example outputs and geometry bundle. They aren't curated examples, so feel free to ignore
   them unless you specifically need one.
 - **Plotting helpers.** Visualization tools live in the sibling
   `TamboMakie.jl` package.

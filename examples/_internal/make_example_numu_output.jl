@@ -4,7 +4,7 @@
 # fixture of MuonNeutrinoInjection events used by test/test_run_corsika.jl to
 # verify plan_corsika_jobs routing without relying on geometry luck.
 #
-# Pipeline mirrors 1_inject.jl: inject nu_mu CC events on the colca_valley_3000
+# Pipeline mirrors TamboSimProd's 1_inject.jl: inject nu_mu CC events on the colca_valley_3000
 # geometry (the committed test fixture), filter to events with a valid CC vertex,
 # and save. thetamin=0 (includes downgoing) is required so that CC vertices land
 # near the detector and hit the colca_valley BVH.

@@ -15,8 +15,9 @@
 #                       `proposal_decay_products`
 #
 # Output:
-#   <corsika-dir>/      one subdirectory per event (named `event_<id>/`),
-#                       written by tambo_shower itself
+#   <corsika-dir>/      one subdirectory per event (`event_<6-digit id>/`),
+#                       holding one `shower_<n>/` per shower, written by
+#                       tambo_shower itself
 #   <outfile>.jld2      the same Q-frame stream with the `[corsika]` config
 #                       stored on the M frame for downstream provenance
 #
@@ -82,6 +83,7 @@ outfile       = args["outfile"]
 corsika_dir   = args["corsika-dir"]
 
 config = TOML.parsefile(args["config"])
+TamboSim.check_config(config)   # warns about unknown keys here, before any work
 relativize!(config)
 geometry_file = something(args["geometry"], config["geometry"]["geometry_path"])
 

@@ -8,8 +8,9 @@
 # The public entrypoint is `inject!(frames, config)`, which reads
 # `config["strategy"]` and dispatches to one of the backends:
 #
-#   "NeutrinoInjection"  → inject_neutrinos!
-#   "CosmicRayInjection" → inject_cosmicrays!
+#   "NeutrinoInjection"     → inject_neutrinos!
+#   "MuonNeutrinoInjection" → inject_neutrinos!
+#   "CosmicRayInjection"    → inject_cosmicrays!
 #
 # This walkthrough calls the backends directly (sections 2 and 7) so the
 # per-strategy mechanics are explicit; in production scripts, prefer
@@ -133,29 +134,31 @@ xs                                  # struct fields show the energy grid + σ va
 #   (2) samples a point p on the detector-region surface (weighted by
 #       triangle area and its visibility along d),
 #   (3) ray-traces the *reverse* direction back through PREM + topography
-#       to find the trajectory that would arrive at p, d,
+#       to find where the trajectory that arrives at p, d enters the Earth,
 #   (4) hands that trajectory to TauRunner, which propagates a virtual
-#       primary along it through Earth and reports what survives at p,
+#       primary from the entry point toward p and reports what it has
+#       become where its stopping condition fires,
 #   (5) forces a CC interaction inside the rock leading up to p, producing
 #       a tau at the interaction vertex.
 #
 # The three saved states correspond to steps (3), (4), (5):
 #
-#   injection_taurunner_output_state     the *physical* state arriving at p with
-#                             direction d, with meaningful position, direction,
-#                             and energy. in a tau neutrino injection, 
-#                             this state is returned by TauRunner and can be 
-#                             either a neutrino (typically) or a tau. 
+#   injection_taurunner_output_state     the *physical* state TauRunner
+#                             returns, with direction d, at the point along
+#                             the track toward p where its stopping
+#                             condition fired; it has meaningful position,
+#                             direction, and energy. In a tau neutrino
+#                             injection it can be either a neutrino
+#                             (typically) or a tau.
 #
-#   injection_initial_state   same position p and direction d, but the
-#                             energy is a draw from the *source-side*
-#                             power-law spectrum — i.e. "what would we be
-#                             sampling at p if Earth weren't in the way?"
-#                             This is a source-side number attached to a
-#                             detector-side location, and it's what makes
-#                             the sampling-inversion bookkeeping work.
-#                             Used for the weight calculation, not as a
-#                             physical state.
+#   injection_initial_state   the Earth entry point of the back-traced ray
+#                             (its outermost terrain/PREM intersection) and
+#                             direction d, with energy drawn from the
+#                             *source-side* power-law spectrum — i.e. "what
+#                             enters the Earth before any absorption". This
+#                             is what makes the sampling-inversion
+#                             bookkeeping work. Used for the weight
+#                             calculation, not as a physical state.
 #
 #   injection_final_state     if a neutrino interaction had to be forced,
 #                             this state corresponds to the forced CC
@@ -168,13 +171,13 @@ xs                                  # struct fields show the energy grid + σ va
 # whose back-traced trajectory failed to validate, lack *_final_state —
 # see Section 6.
 
-q1["injection_initial_state"]       # bookkeeping: source-side energy attached to p
-q1["injection_taurunner_output_state"]   # TauRunner output; usually a neutrino at p
+q1["injection_initial_state"]       # bookkeeping: source-side energy at the Earth entry point
+q1["injection_taurunner_output_state"]   # TauRunner output; usually a neutrino
 q1["injection_final_state"]             # forced CC vertex (or === taurunner_output_state if tau out)
 
 # For events where TauRunner returns a neutrino that survived the full
-# trajectory, initial and close share position+direction; the only
-# difference is the energy. That energy gap is the Earth-absorption
+# trajectory, initial and taurunner_output share a direction, and the
+# difference that matters here is the energy. That energy gap is the Earth-absorption
 # cascade: at PeV+ the CC mean free path through rock is short, so much
 # of the source-side energy is lost in the integrated column depth.
 # TauRunner samples that loss; (initial.energy / taurunner_output.energy) gives
@@ -190,9 +193,11 @@ q1["injection_initial_state"].pdg    # 16 (nu_tau)
 q1["injection_taurunner_output_state"].pdg      # 16 if it survived as a neutrino; ±15 if regenerated as a tau
 q1["injection_final_state"].pdg      # 15 (tau) — either the forced-CC outgoing tau or === taurunner_output_state
 
-# In this event, TauRunner ran all the way to p and returned a neutrino,
-# so the initial and close positions are the same.
-q1["injection_initial_state"].position == q1["injection_taurunner_output_state"].position
+# initial sits at the Earth entry point; taurunner_output is where
+# TauRunner's stopping condition fired, further along the same track
+# toward p.
+q1["injection_initial_state"].position
+q1["injection_taurunner_output_state"].position
 
 # final lives elsewhere — at the point the neutrino interaction was 
 # forced inside rock

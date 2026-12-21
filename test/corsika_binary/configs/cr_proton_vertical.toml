@@ -14,7 +14,7 @@ baseline = true            # opt in to the statistical-consistency baseline.
 [injection]
 strategy = "CosmicRayInjection"
 seed     = 925
-nevent   = 5              # inject extra; max_showers caps how many actually run.
+nevent   = 20             # one shower each; the baseline check needs ≥ 15 (MIN_BASELINE_SHOWERS).
 pdg      = 2212        # proton
 gamma    = 2.7
 emin     = 1.0e4       # GeV

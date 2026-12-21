@@ -150,17 +150,17 @@ function test_rock_range()
     energy = 1000.0u"GeV"
 
     # Test muon rock range
-    range_mu = particle_rock_range(energy, MuMinus)
+    range_mu = particle_rock_range(MuMinus, energy)
     @test !isnan(ustrip(range_mu))
     @test ustrip(range_mu) > 0
 
     # Test tau rock range
-    range_tau = particle_rock_range(energy, TauMinus)
+    range_tau = particle_rock_range(TauMinus, energy)
     @test !isnan(ustrip(range_tau))
     @test ustrip(range_tau) > 0
 
     # Higher energy should give longer range
-    range_high = particle_rock_range(10000.0u"GeV", MuMinus)
+    range_high = particle_rock_range(MuMinus, 10000.0u"GeV")
     @test ustrip(range_high) > ustrip(range_mu)
 end
 

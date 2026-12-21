@@ -15,16 +15,16 @@ Two things here are regression tests rather than plain unit tests:
   floating-point drift between two traces of the same geometry.
 """
 
-import TamboSim: _ColumnDepthProfile, _e_of_Xcd, _Xcd_of_e, _neutrino_endcap, particle_vacuum_range, particle_rock_range,
+import TamboSim: _ColumnDepthProfile, _e_of_Xcd, _Xcd_of_e, _neutrino_stop, particle_vacuum_range, particle_rock_range,
               _run_proposal_segments, _prem_segment_densities, _SEGMENT_CAP_TOL,
               deep_propagator, generate_config, force_interaction_vertex,
               _build_column_depth_profile, compute_density_prem, AIR_DENSITY,
               propagation_anomalies, reset_propagation_anomalies!,
-              precompute_detector_properties, inject_neutrino_event, CrossSection,
+              precompute_detector_properties, inject_neutrino_event,
               init_proposal, ParticleType, _cc_interaction, _vertex_column_depth,
               compute_density_prem, _build_column_depth_profile, _dist_from_end,
               propagate_through_the_earth!, _neutrino_macrostep, _charged_macrostep,
-              endcap_column_depth, endcap_decay_length, compute_density,
+              _lepton_box_length, compute_density,
               sample_detector_point, validate_earth_trajectory,
               ROCK_DENSITY, AIR_DENSITY, proposal_propagate
 
@@ -104,23 +104,21 @@ function _step_kind(p, r)
     return isempty(r.pushes) ? :lepton_killed : :regenerated
 end
 
-"Box length, as a distance from END, of the box `p` stops in."
+"Distance from END of where `p` stops: a neutrino's stop, or a charged lepton's box edge."
 function _box_length(p, prof)
-    abspdg = abs(Int(p.pdg))
     if TamboSim._is_neutrino(p.pdg)
         tr_p = TR.Particle(TR.ParticleType(Int(p.pdg)), ustrip(u"eV", p.energy), 0.0, TamboSim._tr_xs[])
-        return _e_of_Xcd(prof, _neutrino_endcap(p, tr_p, prof))   # τ box for ν_τ, μ box for ν_μ
+        return _e_of_Xcd(prof, _neutrino_stop(p, tr_p, prof))   # τ box for ν_τ, μ box for ν_μ
     end
-    return abspdg == 15 ? endcap_decay_length(p) :
-                          uconvert(u"m", endcap_column_depth(p) / ROCK_DENSITY)
+    return _lepton_box_length(p)
 end
 
 """
     _chain_violations(steps, prof, end_point, revd) -> Vector{String}
 
 Every way the replayed `steps` break a macro-step's contract; empty when none do.
-Neutrino box edges are exact (the loop places them); charged-lepton edges come
-out of PROPOSAL's capped transport, so they get `_SEGMENT_CAP_TOL`.
+Neutrino stops are exact (the loop places the neutrino there); charged-lepton box
+edges come out of PROPOSAL's capped transport, so they get `_SEGMENT_CAP_TOL`.
 """
 function _chain_violations(steps, prof, end_point, revd)
     tol = 1e-3u"m"
@@ -134,26 +132,26 @@ function _chain_violations(steps, prof, end_point, revd)
         length(r.pushes) <= 1 || note("more than one follow-on particle")
         for q in out
             # On the injection ray, between END and the step's start, no energy gained.
-            # Current behaviour, possibly unintended: a regenerated ν_τ keeps
-            # PROPOSAL's decay-product direction (~µrad off the ray), so a τ born
-            # from it is transported off the ray; the drift stays well under `tol`.
+            # A regenerated ν_τ takes the direction of the τ at its decay point as
+            # PROPOSAL left it, so the chain can drift off the ray; the drift stays
+            # well under `tol`.
             norm((q.position - (dist(q) * revd + end_point)).point) <= tol || note("left the ray")
             dist(q) <= dist(p) + tol || note("moved away from END")
             q.energy <= p.energy || note("gained energy")
         end
         if kind in (:nu_in_box, :lepton_in_box)
-            dist(p) <= box + tol || note("in-box exit from outside the box")
+            dist(p) <= box + tol || note("exited as it stands before reaching its stop or box")
         elseif kind == :nu_to_edge
             (r.final.pdg == p.pdg && r.final.energy == p.energy) || note("final is not the input neutrino")
-            isapprox(dist(r.final), box; atol=tol) || note("final not at the box edge $box")
+            isapprox(dist(r.final), box; atol=tol) || note("final not at its stop $box")
         elseif kind == :lepton_to_edge
             r.final.pdg == p.pdg || note("final changed flavour")
             isapprox(dist(r.final), box; atol=_SEGMENT_CAP_TOL) || note("final not at the box edge $box")
         elseif kind == :cc
             abs(Int(r.pushes[1].pdg)) == abs(Int(p.pdg)) - 1 || note("CC pushed $(r.pushes[1].pdg)")
-            dist(r.pushes[1]) > box || note("interacted inside its box")
+            dist(r.pushes[1]) > box || note("interacted past its stop")
         elseif kind == :nc
-            dist(r.pushes[1]) > box || note("interacted inside its box")
+            dist(r.pushes[1]) > box || note("interacted past its stop")
         elseif kind == :regenerated
             (abs(Int(p.pdg)) == 15 && abs(Int(r.pushes[1].pdg)) == 16) || note("not a τ → ν_τ regeneration")
             dist(r.pushes[1]) >= box - _SEGMENT_CAP_TOL || note("decayed inside its box")
@@ -242,16 +240,17 @@ function run_propagate_through_earth_tests()
         end
     end
 
-    @testset "Forced vertex: uniform, or attenuated across the box" begin
+    @testset "Forced vertex: uniform, or attenuated across the forced region" begin
         Random.seed!(7)
         X = 1e6u"g/cm^2"
         x = ustrip(u"g/cm^2", X)
-        # infinite attenuation depth: uniform in [0, X], as before
+        # infinite attenuation depth: uniform in [0, X]
         u = [ustrip(u"g/cm^2", _vertex_column_depth(X, Inf * u"g/cm^2")) for _ in 1:20_000]
         @test all(0 .<= u .<= x)
         @test sum(u) / length(u) ≈ x / 2 rtol=0.02
-        # finite: the depth s = X − (column depth from END) into the box, counted from its
-        # far end where the neutrino enters, follows exp(−s/λ) truncated to [0, X]
+        # finite: the depth s = X − (column depth from END) into the forced region,
+        # counted from its far end where the neutrino enters, follows exp(−s/λ)
+        # truncated to [0, X]
         for λ in (2e6u"g/cm^2", 5e5u"g/cm^2")
             l = ustrip(u"g/cm^2", λ)
             s = [x - ustrip(u"g/cm^2", _vertex_column_depth(X, λ)) for _ in 1:20_000]
@@ -362,8 +361,6 @@ function run_propagate_through_earth_tests()
     # injection, whose direction points into the Earth by construction.
     d_frame = TamboSim._get_last_frame(frames_geo, 'D')
     cs = g_frame["cs"]
-    xs = CrossSection(get_tambosim_path() *
-                      "/resources/cross_section_tables/cross_sections.h5:CSMS_nutau")
     detector_props = precompute_detector_properties(g_frame["topography"],
                                                     d_frame["detector_region"])
     as = UniformAngularSampler(deg2rad(0.0), deg2rad(117.0), deg2rad(90.0), deg2rad(290.0))
@@ -373,7 +370,7 @@ function run_propagate_through_earth_tests()
     entry = nothing
     for _ in 1:50
         istate, _, _, _ = inject_neutrino_event(16, prem, bvh, cs, d_frame["detector_region"],
-                                                as, pl, xs, detector_props; tr_seed=rand(UInt32))
+                                                as, pl, detector_props; tr_seed=rand(UInt32))
         if !isnan(ustrip(u"GeV", istate.energy))
             entry = istate
             break
@@ -386,39 +383,41 @@ function run_propagate_through_earth_tests()
         prof = _synthetic_profile()
         trp(pdg, E) = TR.Particle(TR.ParticleType(pdg), ustrip(u"eV", E), 0.0, TamboSim._tr_xs[])
         λ(pdg, E) = TamboSim._interaction_column_depth(trp(pdg, E))
-        @test TamboSim.TAU_NU_BOX_MAX_LAMBDA_FRACTION == 1e-2
+        @test TamboSim.NU_TAU_STOP_MAX_LAMBDA_FRACTION == 1e-2
         # Up to ~40 PeV the tau box is the shorter one and sets the stop.
         for E in (1e5u"GeV", 1e6u"GeV", 1e7u"GeV"), pdg in (16, -16)
             nu = Particle(ParticleType(pdg), E, entry.position, entry.direction)
             box = _Xcd_of_e(prof, particle_vacuum_range(ParticleType(sign(pdg) * 15), E, 1e-3))
             @test box < λ(pdg, E) / 100
-            @test _neutrino_endcap(nu, trp(pdg, E), prof) ≈ box rtol=1e-12
+            @test _neutrino_stop(nu, trp(pdg, E), prof) ≈ box rtol=1e-12
         end
         # At 1 EeV the tau box (338 km) is most of λ (≈ 410 km of rock): the cap sets it.
         for pdg in (16, -16)
             E = 1e9u"GeV"
             nu = Particle(ParticleType(pdg), E, entry.position, entry.direction)
             @test λ(pdg, E) / 100 < prof.Xcd_total
-            @test _neutrino_endcap(nu, trp(pdg, E), prof) ≈ λ(pdg, E) / 100 rtol=1e-12
+            @test _neutrino_stop(nu, trp(pdg, E), prof) ≈ λ(pdg, E) / 100 rtol=1e-12
         end
-        # Both longer than the track: the whole track is inside the box.
+        # Both longer than the track: the ν_τ stops at its far end, and the whole track
+        # is the forced region.
         short = _ColumnDepthProfile([0.0u"m", 1000.0u"m"], [0.0u"g/cm^2", 2.65e5u"g/cm^2"],
                                     [0.0u"g/cm^3", 2.65u"g/cm^3"], 1000.0u"m", 2.65e5u"g/cm^2")
         nu = Particle(ParticleType(16), 1e8u"GeV", entry.position, entry.direction)
         @test λ(16, 1e8u"GeV") / 100 > short.Xcd_total
-        @test _neutrino_endcap(nu, trp(16, 1e8u"GeV"), short) == short.Xcd_total
+        @test _neutrino_stop(nu, trp(16, 1e8u"GeV"), short) == short.Xcd_total
     end
 
-    @testset "A muon neutrino stops at the muon box, not at its own box" begin
+    @testset "A muon neutrino stops at the muon box, not at λ/1000" begin
         prof = _synthetic_profile()
         for E in (1e5u"GeV", 1e6u"GeV", 1e7u"GeV"), pdg in (14, -14)
             nu = Particle(ParticleType(pdg), E, entry.position, entry.direction)
-            box = uconvert(u"g/cm^2", particle_rock_range(E, ParticleType(sign(pdg) * 13)))
-            @test _neutrino_endcap(nu, nothing, prof) ≈ box rtol=1e-12
+            box = uconvert(u"g/cm^2", particle_rock_range(ParticleType(sign(pdg) * 13), E))
+            @test _neutrino_stop(nu, nothing, prof) ≈ box rtol=1e-12
         end
-        # A muon box longer than the track puts the whole track inside the box.
+        # A muon box longer than the track puts the stop at its far end: the whole
+        # track is the forced region.
         nu = Particle(ParticleType(14), 1e9u"GeV", entry.position, entry.direction)
-        @test _neutrino_endcap(nu, nothing, prof) == prof.Xcd_total
+        @test _neutrino_stop(nu, nothing, prof) == prof.Xcd_total
     end
 
     @testset "The forced interaction uses the propagation's cross sections" begin
@@ -548,7 +547,7 @@ function run_propagate_through_earth_tests()
         @test all(f -> all(q -> abs(Int(q.pdg)) in (15, 16), f), finals)
 
         # The seeds reach every branch a ν_τ chain has at this energy.
-        @test :nu_to_edge in kinds       # uninteracted ν_τ stops at its box edge
+        @test :nu_to_edge in kinds       # an uninteracted ν_τ is moved to its stop
         @test :nc in kinds
         @test :cc in kinds
         @test :regenerated in kinds      # τ decays short of its box → ν_τ
@@ -611,14 +610,14 @@ function run_propagate_through_earth_tests()
         nu0 = Particle(ParticleType(16), E, last(ixs_mid).point, d_mid)
         tr_p = TR.Particle(TR.ParticleType(16), ustrip(u"eV", E), 0.0, TamboSim._tr_xs[])
         prof = _build_column_depth_profile(ixs_mid, TamboSim._tr_earth[], prem, revd)
-        stop_e = _e_of_Xcd(prof, _neutrino_endcap(nu0, tr_p, prof))   # where the ν_τ stops: τ box at E_ν
+        stop_e = _e_of_Xcd(prof, _neutrino_stop(nu0, tr_p, prof))   # where the ν_τ stops: τ box at E_ν
         nu = Particle(ParticleType(16), E, stop_e * revd + END, d_mid)
         eout = 0.5 * E
         box_out = particle_vacuum_range(ParticleType(15), eout)        # the τ box at E_out, forced before
         @test box_out < stop_e
 
         Random.seed!(11)
-        forced = [force_interaction_vertex(nu, xs, ixs_mid, cs, d_mid; eout, sigma_tot = 1e-40u"cm^2")
+        forced = [force_interaction_vertex(nu, ixs_mid, cs, d_mid; eout, sigma_tot = 1e-40u"cm^2")
                   for _ in 1:2000]
         ds = [_dist_from_end(END, f[1].position) for f in forced]
         @test all(0.0u"m" .<= ds .<= stop_e + 1e-6u"m")
@@ -627,25 +626,26 @@ function run_propagate_through_earth_tests()
         @test count(>(box_out), ds) / length(ds) > 0.3
         # The forced column depth runs from END to the stop. It is summed with the nominal
         # rock density, the profile with PREM, so they agree to a few percent.
-        @test all(f -> f[3] == forced[1][3], forced)
-        @test forced[1][3] ≈ _Xcd_of_e(prof, stop_e) rtol = 0.05
+        @test all(f -> f[2] == forced[1][2], forced)
+        @test forced[1][2] ≈ _Xcd_of_e(prof, stop_e) rtol = 0.05
 
         @test_throws ErrorException force_interaction_vertex(Particle(ParticleType(16), E, END, d_mid),
-                                                             xs, ixs_mid, cs, d_mid; eout)
+                                                             ixs_mid, cs, d_mid; eout,
+                                                             sigma_tot = 1e-40u"cm^2")
 
         # At 1 EeV the stop is the λ/100 cap, far inside the τ box, and the forcing
         # covers exactly the stretch from there to END.
         E9 = 1e9u"GeV"
         tr9 = TR.Particle(TR.ParticleType(16), ustrip(u"eV", E9), 0.0, TamboSim._tr_xs[])
-        X9 = _neutrino_endcap(Particle(ParticleType(16), E9, last(ixs_mid).point, d_mid), tr9, prof)
+        X9 = _neutrino_stop(Particle(ParticleType(16), E9, last(ixs_mid).point, d_mid), tr9, prof)
         @test X9 ≈ TamboSim._interaction_column_depth(tr9) / 100 rtol=1e-12
         stop9 = _e_of_Xcd(prof, X9)
         @test stop9 < particle_vacuum_range(ParticleType(15), 0.5 * E9) / 10
         nu9 = Particle(ParticleType(16), E9, stop9 * revd + END, d_mid)
-        forced9 = [force_interaction_vertex(nu9, xs, ixs_mid, cs, d_mid; eout = 0.5 * E9,
+        forced9 = [force_interaction_vertex(nu9, ixs_mid, cs, d_mid; eout = 0.5 * E9,
                                             sigma_tot = 1e-40u"cm^2") for _ in 1:500]
         @test all(f -> _dist_from_end(END, f[1].position) <= stop9 + 1e-6u"m", forced9)
-        @test forced9[1][3] ≈ X9 rtol = 0.05
+        @test forced9[1][2] ≈ X9 rtol = 0.05
     end
 
     @testset "Charged-lepton macrostep stops at its box edge" begin
@@ -656,7 +656,7 @@ function run_propagate_through_earth_tests()
 
         # A tau just outside its box is carried to the edge by capped transport
         # and is a final state there, having lost energy on the way.
-        box = endcap_decay_length(at(15, 1e8u"GeV", 0.0u"m"))
+        box = _lepton_box_length(at(15, 1e8u"GeV", 0.0u"m"))
         tau = at(15, 1e8u"GeV", box + 50.0u"m")
         PP.set_random_seed(Int32(1))
         r = _charged_macrostep(tau, END, prem, bvh)
@@ -674,7 +674,7 @@ function run_propagate_through_earth_tests()
 
         # Far outside its box it decays first and hands on its ν_τ, placed at the
         # decay vertex: between its start and its box edge.
-        box = endcap_decay_length(at(15, 1e6u"GeV", 0.0u"m"))
+        box = _lepton_box_length(at(15, 1e6u"GeV", 0.0u"m"))
         tau = at(15, 1e6u"GeV", box + 5.0u"km")
         PP.set_random_seed(Int32(1))
         r = _charged_macrostep(tau, END, prem, bvh)
@@ -685,7 +685,7 @@ function run_propagate_through_earth_tests()
         @test r.pushes[1].energy < tau.energy
 
         # A muon's box is its rock range as a length; it too stops at the edge.
-        box = uconvert(u"m", endcap_column_depth(at(13, 1e6u"GeV", 0.0u"m")) / ROCK_DENSITY)
+        box = _lepton_box_length(at(13, 1e6u"GeV", 0.0u"m"))
         mu = at(13, 1e6u"GeV", box + 50.0u"m")
         PP.set_random_seed(Int32(1))
         r = _charged_macrostep(mu, END, prem, bvh)
@@ -694,7 +694,7 @@ function run_propagate_through_earth_tests()
         @test dist(r.final) ≈ box atol=1e-3u"m"
 
         # A muon that ranges out short of its box is killed: no final, no ν_μ.
-        box = uconvert(u"m", endcap_column_depth(at(13, 10.0u"GeV", 0.0u"m")) / ROCK_DENSITY)
+        box = _lepton_box_length(at(13, 10.0u"GeV", 0.0u"m"))
         mu = at(13, 10.0u"GeV", box + 5.0u"km")
         PP.set_random_seed(Int32(1))
         r = _charged_macrostep(mu, END, prem, bvh)
@@ -727,7 +727,7 @@ function run_propagate_through_earth_tests()
         END = first(ixs_mid).point
         revd = reverse(d_mid)
         E0 = 1e6u"GeV"
-        start = endcap_decay_length(Particle(ParticleType(15), E0, END, d_mid)) + 5.0u"km"
+        start = _lepton_box_length(Particle(ParticleType(15), E0, END, d_mid)) + 5.0u"km"
         rng = Random.MersenneTwister(11)
         PP.set_random_seed(Int32(11))
         frac = Float64[]
@@ -744,8 +744,8 @@ function run_propagate_through_earth_tests()
         reset_propagation_anomalies!()
 
         # ν_μ on a chord about two muon boxes long. The ν_μ stops at the largest μ
-        # box it can make (#116), so a CC muon is born outside its box and is
-        # either carried to the edge or ranged out.
+        # box it can make, so a CC muon is born outside its box and is either
+        # carried to the edge or ranged out.
         numu = Particle(ParticleType(14), 1e10u"GeV", last(ixs_short).point, d_short)
         kinds, violations, finals = _run_chains(numu, ixs_short, prem, bvh, 1:100)
         @test isempty(violations)

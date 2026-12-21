@@ -299,7 +299,7 @@ function particle_vacuum_range(
 end
 
 """
-    particle_rock_range(e::Quantity, pdg::ParticleType) -> Quantity
+    particle_rock_range(pdg::ParticleType, e::Quantity) -> Quantity
 
 Calculates the range of a particle in rock, based on its energy and particle type.
 
@@ -307,13 +307,13 @@ This function uses parameters (`α`, `β`) from `range_parameters` to compute th
 particle's range in a dense medium like rock.
 
 # Arguments
-- `e::Quantity`: The energy of the particle.
 - `pdg::ParticleType`: The particle type (e.g., MuMinus, TauMinus).
+- `e::Quantity`: The energy of the particle.
 
 # Returns
 - `Quantity`: The range of the particle in rock.
 """
-function particle_rock_range(e::Quantity, pdg::ParticleType)
+function particle_rock_range(pdg::ParticleType, e::Quantity)
     α, β = range_parameters[pdg]
     range = log(1 + e * β / α) / β
     return range

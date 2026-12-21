@@ -340,28 +340,6 @@ function Base.show(io::IO, as::UniformAngularSampler)
     print(io, "UniformAngularSampler(θ: $(θmin_deg)°-$(θmax_deg)°, ϕ: $(ϕmin_deg)°-$(ϕmax_deg)°)")
 end
 
-"""
-    Base.show(io::IO, xs::CrossSection)
-
-Displays a CrossSection with energy range.
-"""
-function Base.show(io::IO, xs::CrossSection{T}) where {T}
-    emin_gev = ustrip(u"GeV", minimum(xs.es))
-    emax_gev = ustrip(u"GeV", maximum(xs.es))
-
-    function format_energy(e)
-        if e >= 1e6
-            return "$(round(e/1e6, digits=1)) PeV"
-        elseif e >= 1e3
-            return "$(round(e/1e3, digits=1)) TeV"
-        else
-            return "$(round(e, digits=1)) GeV"
-        end
-    end
-
-    print(io, "CrossSection{$T}(E: $(format_energy(emin_gev))-$(format_energy(emax_gev)), $(length(xs.es)) points)")
-end
-
 # ============================================================================
 # CORSIKA Types
 # ============================================================================

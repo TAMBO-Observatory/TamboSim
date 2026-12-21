@@ -13,7 +13,6 @@ resources/
 ├── configuration_examples/     example TOML configs
 ├── geometry/                   site geometries (HDF5 + JLD2)
 ├── sites/                      atmosphere + geomagnetic field per site (TOML)
-├── cross_section_tables/       neutrino-nucleon xsec tables
 └── proposal_tables/            PROPOSAL energy-loss tables (gitignored)
 ```
 
@@ -95,14 +94,6 @@ no rebuild**. Any number of layers is supported.
 
 The schema, unit conventions and the "how to add a site" notes are in
 [`sites/README.md`](sites/README.md).
-
-## `cross_section_tables/`
-
-`cross_sections.h5` — neutrino-nucleon CC cross-section tables (CSMS),
-loaded by `TamboSim.CrossSection`. Injection no longer reads them: the
-through-Earth propagation and the forced interaction both take their
-cross sections from TauRunner. Indexed by group names like `CSMS_nutau`;
-the shipped file contains only the `CSMS_nutau` group.
 
 ## `proposal_tables/`
 

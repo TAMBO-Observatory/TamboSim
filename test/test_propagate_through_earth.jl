@@ -16,15 +16,16 @@ Two things here are regression tests rather than plain unit tests:
 """
 
 import TamboSim: _ColumnDepthProfile, _e_of_Xcd, _Xcd_of_e, _neutrino_stop, particle_vacuum_range, particle_rock_range,
-              _run_proposal_segments, _prem_segment_densities, _SEGMENT_CAP_TOL,
-              deep_propagator, generate_config, force_interaction_vertex,
-              _build_column_depth_profile, compute_density_prem, AIR_DENSITY,
+              _run_proposal_segments, _SEGMENT_CAP_TOL,
+              generate_config, force_interaction_vertex,
               propagation_anomalies, reset_propagation_anomalies!,
               precompute_detector_properties, inject_neutrino_event,
-              init_proposal, ParticleType, _cc_interaction, _vertex_column_depth,
-              compute_density_prem, _build_column_depth_profile, _dist_from_end,
+              init_proposal, ParticleType, _cc_interaction, _total_cross_section,
+              _lepton_energy_fraction, _vertex_column_depth,
+              _build_column_depth_profile, _dist_from_end, _density_at,
               propagate_through_the_earth!, _neutrino_macrostep, _charged_macrostep,
-              _lepton_box_length, compute_density,
+              _lepton_box_length, _muon_box, segment_media, Medium, AIR, STANDARD_ROCK,
+              _propagator, PROPOSAL_DENSITY_DIGITS,
               sample_detector_point, validate_earth_trajectory,
               ROCK_DENSITY, AIR_DENSITY, proposal_propagate
 
@@ -74,10 +75,9 @@ recording every macro-step as `(input, result)`. The finals must match the
 driver's; the steps let a test check each macro-step's contract on a real chain.
 """
 function _replay_chain(particle, ixs, end_point, prem, bvh, seed)
-    rng = Random.MersenneTwister(seed)
-    PP.set_random_seed(Int32(mod(seed, typemax(Int32))))
+    rng = TamboSim._seed_event_rng(seed)
     revd = reverse(particle.direction)
-    prof = _build_column_depth_profile(ixs, TamboSim._tr_earth[], prem, revd)
+    prof = _build_column_depth_profile(ixs, prem, revd)
     stack = [particle]
     finals = typeof(particle)[]
     steps = []
@@ -85,7 +85,7 @@ function _replay_chain(particle, ixs, end_point, prem, bvh, seed)
         p = pop!(stack)
         r = TamboSim._is_neutrino(p.pdg) ?
             _neutrino_macrostep(p, prof, end_point, revd, TamboSim._tr_xs[], rng) :
-            _charged_macrostep(p, end_point, prem, bvh, rng)
+            _charged_macrostep(p, prof, end_point, prem, bvh, rng)
         push!(steps, (p, r))
         r.final !== nothing && push!(finals, r.final)
         append!(stack, r.pushes)
@@ -110,7 +110,7 @@ function _box_length(p, prof)
         tr_p = TR.Particle(TR.ParticleType(Int(p.pdg)), ustrip(u"eV", p.energy), 0.0, TamboSim._tr_xs[])
         return _e_of_Xcd(prof, _neutrino_stop(p, tr_p, prof))   # τ box for ν_τ, μ box for ν_μ
     end
-    return _lepton_box_length(p)
+    return _lepton_box_length(p, prof)
 end
 
 """
@@ -132,9 +132,8 @@ function _chain_violations(steps, prof, end_point, revd)
         length(r.pushes) <= 1 || note("more than one follow-on particle")
         for q in out
             # On the injection ray, between END and the step's start, no energy gained.
-            # A regenerated ν_τ takes the direction of the τ at its decay point as
-            # PROPOSAL left it, so the chain can drift off the ray; the drift stays
-            # well under `tol`.
+            # (PROPOSAL places a lepton along its starting direction, so the chain
+            # stays on the ray up to rounding.)
             norm((q.position - (dist(q) * revd + end_point)).point) <= tol || note("left the ray")
             dist(q) <= dist(p) + tol || note("moved away from END")
             q.energy <= p.energy || note("gained energy")
@@ -145,7 +144,7 @@ function _chain_violations(steps, prof, end_point, revd)
             (r.final.pdg == p.pdg && r.final.energy == p.energy) || note("final is not the input neutrino")
             isapprox(dist(r.final), box; atol=tol) || note("final not at its stop $box")
         elseif kind == :lepton_to_edge
-            r.final.pdg == p.pdg || note("final changed flavour")
+            r.final.pdg == p.pdg || note("final changed flavor")
             isapprox(dist(r.final), box; atol=_SEGMENT_CAP_TOL) || note("final not at the box edge $box")
         elseif kind == :cc
             abs(Int(r.pushes[1].pdg)) == abs(Int(p.pdg)) - 1 || note("CC pushed $(r.pushes[1].pdg)")
@@ -160,6 +159,9 @@ function _chain_violations(steps, prof, end_point, revd)
         elseif kind == :lepton_killed
             abs(Int(p.pdg)) == 13 || note("only a muon may end a charged-lepton chain")
         end
+        # A step that ends its chain says it was absorbed; any other step says nothing.
+        r.ended == (kind in (:nu_killed, :lepton_killed) ? TamboSim.INJECTION_ABSORBED : 0) ||
+            note("$kind step ended with code $(r.ended)")
     end
     return bad
 end
@@ -181,10 +183,11 @@ function _run_chains(nu, ixs, prem, bvh, seeds)
     kinds = Set{Symbol}()
     violations = String[]
     all_finals = Vector{typeof(nu)}[]
+    prof = _build_column_depth_profile(ixs, prem, revd)
     for seed in seeds
-        finals = propagate_through_the_earth!(nu, ixs, end_point, prem, bvh, seed)
-        again = propagate_through_the_earth!(nu, ixs, end_point, prem, bvh, seed)
-        replayed, steps, prof = _replay_chain(nu, ixs, end_point, prem, bvh, seed)
+        finals = propagate_through_the_earth!(nu, prof, end_point, prem, bvh, TamboSim._seed_event_rng(seed)).finals
+        again = propagate_through_the_earth!(nu, prof, end_point, prem, bvh, TamboSim._seed_event_rng(seed)).finals
+        replayed, steps, _ = _replay_chain(nu, ixs, end_point, prem, bvh, seed)
         push!(all_finals, finals)
         (length(again) == length(finals) && all(_same_particle.(again, finals))) ||
             push!(violations, "seed $seed: not deterministic")
@@ -241,11 +244,11 @@ function run_propagate_through_earth_tests()
     end
 
     @testset "Forced vertex: uniform, or attenuated across the forced region" begin
-        Random.seed!(7)
+        rng = Random.MersenneTwister(7)
         X = 1e6u"g/cm^2"
         x = ustrip(u"g/cm^2", X)
         # infinite attenuation depth: uniform in [0, X]
-        u = [ustrip(u"g/cm^2", _vertex_column_depth(X, Inf * u"g/cm^2")) for _ in 1:20_000]
+        u = [ustrip(u"g/cm^2", _vertex_column_depth(X, Inf * u"g/cm^2", rng)) for _ in 1:20_000]
         @test all(0 .<= u .<= x)
         @test sum(u) / length(u) ≈ x / 2 rtol=0.02
         # finite: the depth s = X − (column depth from END) into the forced region,
@@ -253,35 +256,72 @@ function run_propagate_through_earth_tests()
         # truncated to [0, X]
         for λ in (2e6u"g/cm^2", 5e5u"g/cm^2")
             l = ustrip(u"g/cm^2", λ)
-            s = [x - ustrip(u"g/cm^2", _vertex_column_depth(X, λ)) for _ in 1:20_000]
+            s = [x - ustrip(u"g/cm^2", _vertex_column_depth(X, λ, rng)) for _ in 1:20_000]
             @test all(0 .<= s .<= x)
             @test sum(s) / length(s) ≈ l - x * exp(-x / l) / (-expm1(-x / l)) rtol=0.02
         end
     end
 
-    @testset "Neutrino profile reads air segments as air" begin
-        # Ridge, valley, ridge along a ray at the top of the Earth model. PREM alone
-        # gives all three segments the crust density; in the neutrino's profile the
-        # valley gets the air density and the ridges keep PREM. Segment k is read
-        # from intersections[k]: a normal along the ray is rock, one against it air.
-        earth = TamboSim.TR.construct_earth(layers = [(1, 2.6)])
+    @testset "One media model: terrain air, standard rock, PREM below" begin
+        earth = TamboSim._tr_earth[]
         R = TamboSim.TR.radius(earth) / TamboSim.TR.units.meter * u"m"
         cs = CoordinateSystem(SVector{3}([0.0u"m", 0.0u"m", 0.0u"m"]),
                               SMatrix{3, 3, Float64, 9}([1.0 0.0 0.0; 0.0 1.0 0.0; 0.0 0.0 1.0]))
-        prem = [(center = Coordinate(0.0u"m", 0.0u"m", 0.0u"m", cs),)]
+        prem = [Sphere(Coordinate(0.0u"m", 0.0u"m", 0.0u"m", cs), R)]
         revd = Direction([1.0, 0.0, 0.0], cs)
+
+        # Ridge, valley, ridge along a ray at the top of the Earth model. Stretch k
+        # ends at intersections[k]: a terrain normal along the ray is rock, one
+        # against it air. Rock up here is the standard rock on top of PREM.
         ix(x, nx) = TriangleIntersection(Coordinate(x, 0.0u"m", R, cs), Direction([nx, 0.0, 0.0], cs),
                                          x, 0.0, 0.0, true, 1)
         ixs = Intersection{Float64}[ix(0.0u"m", 1.0), ix(2000.0u"m", 1.0),
                                     ix(5000.0u"m", -1.0), ix(9000.0u"m", 1.0)]
+        @test segment_media(ixs[1].point, ixs, revd, prem) ==
+              [STANDARD_ROCK, STANDARD_ROCK, AIR, STANDARD_ROCK]
 
-        prem_only = compute_density_prem(ixs, earth, prem)
-        prof = _build_column_depth_profile(ixs, earth, prem, revd)
-        @test all(prem_only[2:end] .> 2.0u"g/cm^3")
-        @test prof.ρ[3] == AIR_DENSITY
-        @test prof.ρ[[1, 2, 4]] == prem_only[[1, 2, 4]]
+        # The neutrino's profile reads the same media, with no medium before END.
+        prof = _build_column_depth_profile(ixs, prem, revd)
+        @test prof.ρ == [0.0u"g/cm^3", ROCK_DENSITY, AIR_DENSITY, ROCK_DENSITY]
         # The 3 km valley adds only 3 km of air to the column depth.
         @test prof.Xcd[3] - prof.Xcd[2] ≈ uconvert(u"g/cm^2", AIR_DENSITY * 3000.0u"m") rtol=1e-12
+        # The density at a distance from END is that of the stretch it lies in.
+        @test _density_at(prof, 1000.0u"m") == ROCK_DENSITY
+        @test _density_at(prof, 4000.0u"m") == AIR_DENSITY
+        @test _density_at(prof, 0.0u"m") == ROCK_DENSITY        # END itself: the first stretch
+        @test _density_at(prof, 2 * prof.L_track) == ROCK_DENSITY
+
+        # Rock below the top 3 km is TauRunner's Earth density averaged along the
+        # stretch. A 2000 km chord through the lower mantle, from 5099 km down to
+        # 5000 km and back up: the average matches fine sampling of the same density.
+        sx(x, z) = SphereIntersection(Coordinate(x, 0.0u"m", z, cs), Direction([0.0, 0.0, 1.0], cs),
+                                      x, true)
+        a = Coordinate(-1.0e6u"m", 0.0u"m", 5.0e6u"m", cs)
+        m = only(segment_media(a, Intersection{Float64}[sx(1.0e6u"m", 5.0e6u"m")], revd, prem))
+        @test m.name == "StandardRock"
+        ρ_TR(r) = TamboSim.TR.get_density(earth, ustrip(NoUnits, r / R)) / TamboSim.TR.units.DENSITY_CONV
+        xs = range(-1000.0, 1000.0, length = 200_001)
+        fine = sum(x -> ρ_TR(hypot(x, 5000.0) * u"km"), xs) / length(xs) * u"g/cm^3"
+        @test m.density ≈ fine rtol=1e-6
+        @test 4.4u"g/cm^3" < m.density < 5.6u"g/cm^3"
+        # The midpoint alone (r = 5000 km) is denser than the average.
+        @test ρ_TR(5000.0u"km") * u"g/cm^3" > m.density
+
+        # A geometry whose outer sphere is not TauRunner's Earth is refused.
+        small = [Sphere(Coordinate(0.0u"m", 0.0u"m", 0.0u"m", cs), R - 2.0u"km")]
+        @test_throws ErrorException segment_media(ixs[1].point, ixs, revd, small)
+    end
+
+    @testset "TauRunner's Earth is PREM to 6368 km under 3 km of rock" begin
+        TR = TamboSim.TR
+        earth = TamboSim._tr_earth[]
+        @test TR.radius(earth) / TR.units.km ≈ 6371.0
+        ρ(r_km) = TR.get_density(earth, r_km / 6371.0) / TR.units.DENSITY_CONV * u"g/cm^3"
+        @test ρ(6370.0) == ROCK_DENSITY
+        @test ρ(6360.0) ≈ 2.6u"g/cm^3"
+        # PREM's polynomials are in r / 6371 km: lower mantle at 5000 km
+        x = 5000.0 / 6371.0
+        @test ρ(5000.0) ≈ (7.9565 - 6.4761x + 5.5283x^2 - 3.0807x^3) * u"g/cm^3" rtol=1e-12
     end
 
     @testset "Anomaly counters" begin
@@ -301,12 +341,17 @@ function run_propagate_through_earth_tests()
     end
 
     @testset "PROPOSAL config generation" begin
-        # Configs differing only in cuts or density must not collide on one path;
-        # a shared path means whichever was written last silently wins.
+        # Configs differing in anything (cuts, density, cross sections) must not
+        # collide on one path; a shared path means whichever was written last wins.
         nominal = generate_config(15, "StandardRock", 0.5, 0.05, true)
         deep    = generate_config(15, "StandardRock", -1, 1e-3, true)
         dense   = generate_config(15, "StandardRock", -1, 1e-3, true; mass_density=11.0)
-        @test length(unique([nominal, deep, dense])) == 3
+        brems(p) = Dict("brems" => Dict("parametrization" => p, "lpm" => true))
+        kkp     = generate_config(15, "StandardRock", 0.5, 0.05, true; cross_sections=brems("KelnerKokoulinPetrukhin"))
+        abb     = generate_config(15, "StandardRock", 0.5, 0.05, true; cross_sections=brems("AndreevBezrukovBugaev"))
+        @test length(unique([nominal, deep, dense, kkp, abb])) == 5
+        # The same config is the same file.
+        @test generate_config(15, "StandardRock", 0.5, 0.05, true) == nominal
 
         parsed = JSON3.read(read(dense, String))
         @test parsed["sectors"][1]["density_distribution"]["mass_density"] == 11.0
@@ -322,10 +367,29 @@ function run_propagate_through_earth_tests()
         return
     end
 
-    @testset "Deep propagator uses its density override" begin
-        # Caching: same density is one propagator, different densities are not.
+    rock(ρ) = Medium("StandardRock", ρ * u"g/cm^3")
+    deep_propagator(id, ρ) = _propagator(id, rock(ρ); deep = true)
+
+    @testset "Propagators by medium, cuts and density" begin
+        lazy = TamboSim._lazy_propagator_cache
+        # Nominal media with the config's cuts come from the propagators init_proposal built.
+        @test _propagator(13, STANDARD_ROCK) === TamboSim._propagator_cache[(13, "StandardRock")]
+        @test _propagator(15, AIR) === TamboSim._propagator_cache[(15, "Air")]
+        # Everything else is built once, on first use, and kept.
         @test deep_propagator(13, 2.65) === deep_propagator(13, 2.65)
         @test deep_propagator(13, 2.65) !== deep_propagator(13, 11.0)
+        @test _propagator(13, STANDARD_ROCK; deep = true) !== _propagator(13, STANDARD_ROCK)
+        @test _propagator(13, AIR; deep = true) === _propagator(13, AIR; deep = true)
+        # Rock in PREM, with either cuts, is rounded to 0.01 g/cm³: densities that round
+        # alike share a propagator, and the key holds the rounded density.
+        @test PROPOSAL_DENSITY_DIGITS == 2
+        @test _propagator(13, rock(4.4012)) === _propagator(13, rock(4.3996))
+        @test _propagator(13, rock(4.4012)) !== _propagator(13, rock(4.4112))
+        @test haskey(lazy, (false, 13, "StandardRock", 4.4))
+        @test deep_propagator(13, 4.4012) === lazy[(true, 13, "StandardRock", 4.4)]
+        # init_proposal starts the lazy cache afresh.
+        init_proposal(Dict("tablespath" => tables_path, "vcut" => 0.5))
+        @test isempty(lazy)
 
         # The override must actually reach PROPOSAL. Same particle, same seed,
         # same *geometric* distance: denser rock is more column depth, so it must
@@ -398,13 +462,14 @@ function run_propagate_through_earth_tests()
             @test λ(pdg, E) / 100 < prof.Xcd_total
             @test _neutrino_stop(nu, trp(pdg, E), prof) ≈ λ(pdg, E) / 100 rtol=1e-12
         end
-        # Both longer than the track: the ν_τ stops at its far end, and the whole track
-        # is the forced region.
+        # Both longer than the track: the stop lies at or beyond the Earth entry, so
+        # the whole track is the forced region.
         short = _ColumnDepthProfile([0.0u"m", 1000.0u"m"], [0.0u"g/cm^2", 2.65e5u"g/cm^2"],
                                     [0.0u"g/cm^3", 2.65u"g/cm^3"], 1000.0u"m", 2.65e5u"g/cm^2")
         nu = Particle(ParticleType(16), 1e8u"GeV", entry.position, entry.direction)
         @test λ(16, 1e8u"GeV") / 100 > short.Xcd_total
-        @test _neutrino_stop(nu, trp(16, 1e8u"GeV"), short) == short.Xcd_total
+        @test _neutrino_stop(nu, trp(16, 1e8u"GeV"), short) >= short.Xcd_total
+        @test _e_of_Xcd(short, _neutrino_stop(nu, trp(16, 1e8u"GeV"), short)) == short.L_track
     end
 
     @testset "A muon neutrino stops at the muon box, not at λ/1000" begin
@@ -414,46 +479,97 @@ function run_propagate_through_earth_tests()
             box = uconvert(u"g/cm^2", particle_rock_range(ParticleType(sign(pdg) * 13), E))
             @test _neutrino_stop(nu, nothing, prof) ≈ box rtol=1e-12
         end
-        # A muon box longer than the track puts the stop at its far end: the whole
-        # track is the forced region.
+        # A ν_e stops at a fixed fraction of its interaction length.
+        for E in (1e5u"GeV", 1e8u"GeV")
+            nue = Particle(ParticleType(12), E, entry.position, entry.direction)
+            tr_e = TR.Particle(TR.ParticleType(12), ustrip(u"eV", E), 0.0, TamboSim._tr_xs[])
+            @test _neutrino_stop(nue, tr_e, prof) ≈
+                  TamboSim.NU_E_STOP_LAMBDA_FRACTION * TamboSim._interaction_column_depth(tr_e) rtol=1e-12
+        end
+        # A muon box longer than the track puts the stop at or beyond the Earth entry:
+        # the whole track is the forced region.
         nu = Particle(ParticleType(14), 1e9u"GeV", entry.position, entry.direction)
-        @test _neutrino_stop(nu, nothing, prof) == prof.Xcd_total
+        @test _neutrino_stop(nu, nothing, prof) > prof.Xcd_total
+        @test _e_of_Xcd(prof, _neutrino_stop(nu, nothing, prof)) == prof.L_track
     end
 
     @testset "The forced interaction uses the propagation's cross sections" begin
         TR = TamboSim.TR
         trxs = TamboSim._tr_xs[]
+        zs = TR.Particles.NEUTRINO_DIFF_ENERGY_FRACTIONS
+        rng = Random.MersenneTwister(17)
         for E in (1e6u"GeV", 1e8u"GeV"), pdg in (16, -16)
             nu = Particle(ParticleType(pdg), E, entry.position, entry.direction)
-            sigma, eout, dsigma = _cc_interaction(nu)
-            # the CC interaction depth the through-Earth step samples its steps from
-            λcc = TR.get_interaction_depth(TR.Particle(TR.ParticleType(pdg), ustrip(u"eV", E), 0.0, trxs), :CC)
+            Ein = ustrip(u"eV", E)
+            tr_nu = TR.Particle(TR.ParticleType(pdg), Ein, 0.0, trxs)
+            # the CC and total interaction depths the through-Earth step samples its steps from
+            λcc = TR.get_interaction_depth(tr_nu, :CC)
+            λtot = TR.get_total_interaction_depth(tr_nu)
+            @test _total_cross_section(nu) ≈ TR.Particles.ISOSCALAR_MASS / λtot / TR.units.cm^2 * u"cm^2" rtol=1e-10
+
+            sigma, eout, dsigma = _cc_interaction(nu, rng)
             @test sigma ≈ TR.Particles.ISOSCALAR_MASS / λcc / TR.units.cm^2 * u"cm^2" rtol=1e-10
             @test 0.0u"GeV" < eout < E
-            @test dsigma > 0.0u"cm^2"
+            # dsigma is dσ/dz at the drawn z. Summed over TauRunner's z grid, dσ/dz gives
+            # back σ_CC to the table's accuracy (1–2% at these energies).
+            z = _lepton_energy_fraction(Ein, ustrip(u"eV", eout))
+            @test any(zi -> isapprox(zi, z; atol=1e-9), zs)
+            dσdz(zi) = TamboSim._tr_area(Ein * TR.differential_cross_section(trxs, Ein, zi, TamboSim._nutype(pdg), :CC))
+            @test dsigma ≈ dσdz(z) rtol=1e-12
+            @test sum(dσdz, zs) * step(range(0, 1, length=1000)) ≈ sigma rtol=0.05
+
+            # eout is drawn from dσ/dz: the mean of many draws is its mean z.
+            w = dσdz.(zs)
+            zmean = sum(zs .* w) / sum(w)
+            zsd = sqrt(sum((zs .- zmean) .^ 2 .* w) / sum(w))
+            draws = [_lepton_energy_fraction(Ein, ustrip(u"eV", _cc_interaction(nu, rng)[2])) for _ in 1:2000]
+            @test abs(sum(draws) / length(draws) - zmean) < 5 * zsd / sqrt(length(draws))
         end
     end
 
-    @testset "Deep leg sees PREM densities, not nominal rock" begin
+    @testset "Forcing is limited to TauRunner's differential table" begin
+        trxs = TamboSim._tr_xs[]
+        E_min, E_max = TamboSim._forced_energy_range()
+        @test E_min ≈ 1e3u"GeV" rtol=1e-9
+        @test E_max ≈ 1e12u"GeV" rtol=1e-9
+        # Outside the table TauRunner returns its edge value: the lepton-energy
+        # spectrum below E_min would be the one at E_min.
+        # (differential_cross_section divides the tabulated value by E; undo that.)
+        tabulated(E_GeV) = TamboSim.TR.differential_cross_section(trxs, E_GeV * 1e9, 0.5, "nu", :CC) * E_GeV
+        # Equal up to rounding: the last bit differs between platforms.
+        @test tabulated(100.0) ≈ tabulated(ustrip(u"GeV", E_min)) rtol=1e-12
+        @test tabulated(500.0) ≈ tabulated(ustrip(u"GeV", E_min)) rtol=1e-12
+        @test !isapprox(tabulated(2e3), tabulated(ustrip(u"GeV", E_min)); rtol=1e-3)
+    end
+
+    @testset "The lepton energy fraction is read back from interact!" begin
+        # interact! sets E_out = z (E_in − EMIN) + EMIN, for z on its grid; reading z
+        # back from E_out lands on that grid.
+        TR = TamboSim.TR
+        for Ein in (1e14, 1e17), seed in 1:20
+            tr_nu = TR.Particle(TR.ParticleType(16), Ein, 0.0, TamboSim._tr_xs[])
+            TR.interact!(tr_nu, :CC; rng = Random.MersenneTwister(seed))
+            z = _lepton_energy_fraction(Ein, tr_nu.energy)
+            @test any(zi -> isapprox(zi, z; atol=1e-9), TR.Particles.NEUTRINO_DIFF_ENERGY_FRACTIONS)
+        end
+    end
+
+    @testset "A through-Earth ray sees PREM densities, not nominal rock" begin
         muon = Particle(ParticleType(13), 1e6u"GeV", entry.position, entry.direction)
-        ray = Ray(muon)
-        ixs = intersect_all(prem, bvh, ray)
+        ixs = intersect_all(prem, bvh, Ray(muon))
         @test !isempty(ixs)
 
-        ρ = _prem_segment_densities(muon, ixs, prem)
-        @test length(ρ) == length(ixs)
-        # `_prem_segment_densities` is medium-blind: it hands back a PREM shell
-        # density for every segment, and `_run_proposal_segments` keeps air at its
-        # nominal density. So only the rock segments must carry PREM densities;
-        # "Deep leg selects PREM-density propagators" checks what air gets.
-        is_rock = compute_density(ixs, muon.direction) .> 1u"g/cm^3"
+        media = segment_media(muon.position, ixs, muon.direction, prem)
+        @test length(media) == length(ixs)
+        is_rock = [m.name == "StandardRock" for m in media]
         @test count(is_rock) > 1
         @test any(.!is_rock)      # this ray crosses an air gap near the detector too
-        # Every rock value is a physical PREM density, and none is a stand-in constant.
-        @test all(2.5u"g/cm^3" .<= ρ[is_rock] .<= 13.1u"g/cm^3")
-        # The trajectory enters the Earth, so at least one rock segment must be
-        # denser than the crust — otherwise the override is not doing anything.
-        @test maximum(ρ[is_rock]) > 2.7u"g/cm^3"
+        @test all(m -> m == AIR, media[.!is_rock])
+        # Every rock value is a physical density of TauRunner's Earth.
+        ρ = [m.density for m in media[is_rock]]
+        @test all(2.5u"g/cm^3" .<= ρ .<= 13.1u"g/cm^3")
+        # The trajectory enters the Earth, so some rock is denser than the crust.
+        @test maximum(ρ) > 2.7u"g/cm^3"
     end
 
     @testset "Bounded segment stepping reports :reached_cap" begin
@@ -480,7 +596,6 @@ function run_propagate_through_earth_tests()
 
     # ---- The loop itself, on trajectories traced as injection traces them ----
 
-    earth = TamboSim._tr_earth[]
     trace(lo, hi) = _trace_trajectory(lo, hi, prem, bvh, cs, d_frame["detector_region"],
                                       detector_props, as)
     d_deep,  ixs_deep  = trace(5000.0u"km", 9000.0u"km")   # down into the mantle
@@ -488,21 +603,18 @@ function run_propagate_through_earth_tests()
     d_short, ixs_short = trace(30.0u"km", 100.0u"km")      # a few muon boxes at most
 
     @testset "Column-depth profile along a traced ray" begin
+        # The committed geometry's outer sphere is TauRunner's surface.
+        @test maximum(s.radius for s in prem) ≈ 6371.0u"km" atol=1.0u"m"
         ixs = ixs_deep
         END = first(ixs).point
 
-        ρ = compute_density_prem(ixs, earth, prem)
-        @test length(ρ) == length(ixs)
-        @test ρ[1] == 0.0u"g/cm^3"     # the detector-point-to-END stub carries no medium
-        @test all(0.0u"g/cm^3" .<= ρ .<= 13.1u"g/cm^3")
-        @test maximum(ρ) > 3.3u"g/cm^3"   # the chord reaches the mantle
-
-        prof = _build_column_depth_profile(ixs, earth, prem, reverse(d_deep))
-        # Rock keeps its PREM density; segments the terrain reads as air (a valley
-        # between ridges) keep the air density.
-        air = compute_density(ixs, reverse(d_deep)) .== AIR_DENSITY
-        air[1] = false                 # the stub before END is never reassigned
-        @test prof.ρ == ifelse.(air, AIR_DENSITY, ρ)
+        prof = _build_column_depth_profile(ixs, prem, reverse(d_deep))
+        # The profile's densities are the ray's media from END on.
+        media = segment_media(END, ixs, reverse(d_deep), prem)
+        @test prof.ρ[1] == 0.0u"g/cm^3"     # nothing before END
+        @test prof.ρ[2:end] == [m.density for m in media[2:end]]
+        @test all(0.0u"g/cm^3" .<= prof.ρ .<= 13.1u"g/cm^3")
+        @test maximum(prof.ρ) > 3.3u"g/cm^3"   # the chord reaches the mantle
         @test prof.e_bkpt[1] == 0.0u"m"
         @test prof.Xcd[1] == 0.0u"g/cm^2"
         @test issorted(prof.e_bkpt)
@@ -565,6 +677,10 @@ function run_propagate_through_earth_tests()
         END = first(ixs_mid).point
         revd = reverse(d_mid)
         pos = 1.0u"km" * revd + END                       # in the rock, 1 km before END
+        # One threshold, 1.1 × the rest energy, for injection and the propagation stage.
+        m_τ = uconvert(u"GeV", TamboSim.particle_mass(ParticleType(15)) * TamboSim.speedoflight^2)
+        @test TamboSim._near_rest(Particle(ParticleType(15), 1.09 * m_τ, pos, d_mid))
+        @test !TamboSim._near_rest(Particle(ParticleType(15), 1.11 * m_τ, pos, d_mid))
         for (pdg, E) in ((15, 1.0u"GeV"), (15, 1.7768u"GeV"), (15, 1.78u"GeV"),
                          (13, 0.1u"GeV"), (13, 0.107u"GeV"))
             p = Particle(ParticleType(pdg), E, pos, d_mid)
@@ -579,9 +695,11 @@ function run_propagate_through_earth_tests()
 
         # In the loop, a near-rest τ ends its chain, and is counted.
         reset_propagation_anomalies!()
+        prof = _build_column_depth_profile(ixs_mid, prem, revd)
         r = _charged_macrostep(Particle(ParticleType(15), 1.78u"GeV", 10.0u"km" * revd + END, d_mid),
-                               END, prem, bvh)
+                               prof, END, prem, bvh, Random.MersenneTwister(1))
         @test r.final === nothing && isempty(r.pushes)
+        @test r.ended == TamboSim.INJECTION_ABSORBED
         @test get(propagation_anomalies(), :lepton_at_rest, 0) == 1
 
         # Just above the guard a τ goes to PROPOSAL and decays with finite products.
@@ -595,7 +713,7 @@ function run_propagate_through_earth_tests()
     end
 
     @testset "Non-finite values fail loudly" begin
-        prof = _build_column_depth_profile(ixs_mid, TamboSim._tr_earth[], prem, reverse(d_mid))
+        prof = _build_column_depth_profile(ixs_mid, prem, reverse(d_mid))
         @test_throws ErrorException _e_of_Xcd(prof, NaN * u"g/cm^2")
         @test_throws ErrorException _Xcd_of_e(prof, NaN * u"m")
         nu = Particle(ParticleType(16), NaN * u"GeV", last(ixs_mid).point, d_mid)
@@ -609,28 +727,46 @@ function run_propagate_through_earth_tests()
         E = 3e7u"GeV"                     # τ box (10 km) below λ/100 (15 km): the τ box sets the stop
         nu0 = Particle(ParticleType(16), E, last(ixs_mid).point, d_mid)
         tr_p = TR.Particle(TR.ParticleType(16), ustrip(u"eV", E), 0.0, TamboSim._tr_xs[])
-        prof = _build_column_depth_profile(ixs_mid, TamboSim._tr_earth[], prem, revd)
+        prof = _build_column_depth_profile(ixs_mid, prem, revd)
         stop_e = _e_of_Xcd(prof, _neutrino_stop(nu0, tr_p, prof))   # where the ν_τ stops: τ box at E_ν
-        nu = Particle(ParticleType(16), E, stop_e * revd + END, d_mid)
+        nu = Particle(ParticleType(16), E, stop_e * revd + END, d_mid, 1.0e-3u"s")
         eout = 0.5 * E
         box_out = particle_vacuum_range(ParticleType(15), eout)        # the τ box at E_out, forced before
         @test box_out < stop_e
 
-        Random.seed!(11)
-        forced = [force_interaction_vertex(nu, ixs_mid, cs, d_mid; eout, sigma_tot = 1e-40u"cm^2")
+        rng = Random.MersenneTwister(11)
+        forced = [force_interaction_vertex(nu, prof, END, cs, d_mid, rng; eout, sigma_tot = 1e-40u"cm^2")
                   for _ in 1:2000]
         ds = [_dist_from_end(END, f[1].position) for f in forced]
         @test all(0.0u"m" .<= ds .<= stop_e + 1e-6u"m")
         # Forcing over the τ box at E_out never put a vertex past box_out; the stretch from
         # there to the stop (about half of it here) is now covered as well.
         @test count(>(box_out), ds) / length(ds) > 0.3
-        # The forced column depth runs from END to the stop. It is summed with the nominal
-        # rock density, the profile with PREM, so they agree to a few percent.
+        # The forced column depth runs from END to the stop, read off the neutrino's
+        # own profile; each vertex carries the profile's density where it lies.
         @test all(f -> f[2] == forced[1][2], forced)
-        @test forced[1][2] ≈ _Xcd_of_e(prof, stop_e) rtol = 0.05
+        @test forced[1][2] ≈ _Xcd_of_e(prof, stop_e) rtol=1e-12
+        @test all(f -> f[3] == _density_at(prof, _dist_from_end(END, f[1].position)), forced)
+        # The lepton's clock starts at the vertex, whatever the neutrino's time.
+        @test all(f -> f[1].time == 0.0u"s", forced)
+
+        # With a real σ_tot the vertex is drawn at attenuation depth m_N / σ_tot, so the
+        # same random state gives the same vertex through `_vertex_column_depth`.
+        for σ in (_total_cross_section(nu), 1e-29u"cm^2")
+            λ = uconvert(u"g/cm^2", TamboSim.ISOSCALAR_NUCLEON_MASS / σ)
+            f = force_interaction_vertex(nu, prof, END, cs, d_mid, Random.MersenneTwister(5);
+                                         eout, sigma_tot = σ)
+            x = _vertex_column_depth(f[2], λ, Random.MersenneTwister(5))
+            @test _dist_from_end(END, f[1].position) ≈ _e_of_Xcd(prof, x) rtol=1e-9
+        end
+        # A strongly absorbed neutrino (λ ≈ 6 % of the forced column depth) interacts
+        # mostly where it enters the forced region, at its stop.
+        strong = [force_interaction_vertex(nu, prof, END, cs, d_mid, rng; eout, sigma_tot = 1e-29u"cm^2")
+                  for _ in 1:2000]
+        @test count(f -> _dist_from_end(END, f[1].position) > stop_e / 2, strong) / 2000 > 0.9
 
         @test_throws ErrorException force_interaction_vertex(Particle(ParticleType(16), E, END, d_mid),
-                                                             ixs_mid, cs, d_mid; eout,
+                                                             prof, END, cs, d_mid, rng; eout,
                                                              sigma_tot = 1e-40u"cm^2")
 
         # At 1 EeV the stop is the λ/100 cap, far inside the τ box, and the forcing
@@ -642,10 +778,53 @@ function run_propagate_through_earth_tests()
         stop9 = _e_of_Xcd(prof, X9)
         @test stop9 < particle_vacuum_range(ParticleType(15), 0.5 * E9) / 10
         nu9 = Particle(ParticleType(16), E9, stop9 * revd + END, d_mid)
-        forced9 = [force_interaction_vertex(nu9, ixs_mid, cs, d_mid; eout = 0.5 * E9,
+        forced9 = [force_interaction_vertex(nu9, prof, END, cs, d_mid, rng; eout = 0.5 * E9,
                                             sigma_tot = 1e-40u"cm^2") for _ in 1:500]
         @test all(f -> _dist_from_end(END, f[1].position) <= stop9 + 1e-6u"m", forced9)
-        @test forced9[1][2] ≈ X9 rtol = 0.05
+        @test forced9[1][2] ≈ X9 rtol=1e-9
+    end
+
+    @testset "An injected forced point carries the cross sections it was drawn with" begin
+        # σ_tot places the vertex and sets the weight: it must be the stopped neutrino's
+        # own CC + NC cross section, never 0 (the linear fallback of old files).
+        trxs = TamboSim._tr_xs[]
+        Random.seed!(31)
+        n = 0
+        for _ in 1:2000
+            istate, cstate, fstate, wp = inject_neutrino_event(16, prem, bvh, cs, d_frame["detector_region"],
+                                                               as, pl, detector_props; tr_seed = rand(UInt32))
+            wp isa TamboSim.ForcedNeutrinoInteractionPoint || continue
+            n += 1
+            Eν = ustrip(u"eV", cstate.energy)
+            @test wp.sigma_tot > 0.0u"cm^2"
+            @test wp.sigma_tot ≈ _total_cross_section(cstate) rtol=1e-12
+            @test wp.sigma ≈ TamboSim._tr_area(TR.total_cross_section(trxs, Eν, TamboSim._nutype(cstate.pdg), :CC)) rtol=1e-12
+            @test wp.E == istate.energy
+            @test abs(Int(fstate.pdg)) == 15 && fstate.energy < cstate.energy
+            @test fstate.time == 0.0u"s"   # the lepton's clock starts at the vertex
+            n == 20 && break
+        end
+        @test n == 20
+    end
+
+    @testset "Neutrinos that stop below TauRunner's table are not forced" begin
+        low = UnitfulPowerLawSampler(1.0, 200.0u"GeV", 900.0u"GeV")
+        Random.seed!(77)
+        n_nu = 0
+        for _ in 1:300
+            istate, cstate, fstate, wp = inject_neutrino_event(16, prem, bvh, cs, d_frame["detector_region"],
+                                                               as, low, detector_props; tr_seed = rand(UInt32))
+            isnan(ustrip(u"GeV", cstate.energy)) && continue
+            TamboSim._is_neutrino(cstate.pdg) || continue
+            n_nu += 1
+            @test wp === nothing
+            @test isnan(ustrip(u"GeV", fstate.energy))
+            # Coded, and the initial state keeps what was drawn.
+            @test istate.id == TamboSim.INJECTION_BELOW_THRESHOLD
+            @test 200.0u"GeV" <= istate.energy <= 900.0u"GeV"
+            @test istate.pdg == cstate.pdg
+        end
+        @test n_nu > 50
     end
 
     @testset "Charged-lepton macrostep stops at its box edge" begin
@@ -653,53 +832,68 @@ function run_propagate_through_earth_tests()
         revd = reverse(d_mid)
         at(pdg, E, e) = Particle(ParticleType(pdg), E, e * revd + END, d_mid)
         dist(q) = _dist_from_end(END, q.position)
+        prof = _build_column_depth_profile(ixs_mid, prem, revd)
 
         # A tau just outside its box is carried to the edge by capped transport
         # and is a final state there, having lost energy on the way.
-        box = _lepton_box_length(at(15, 1e8u"GeV", 0.0u"m"))
+        box = _lepton_box_length(at(15, 1e8u"GeV", 0.0u"m"), prof)
         tau = at(15, 1e8u"GeV", box + 50.0u"m")
         PP.set_random_seed(Int32(1))
-        r = _charged_macrostep(tau, END, prem, bvh)
+        r = _charged_macrostep(tau, prof, END, prem, bvh, Random.MersenneTwister(1))
         @test r.final !== nothing
         @test isempty(r.pushes)
+        @test r.ended == 0
         @test r.final.pdg == tau.pdg
         @test dist(r.final) ≈ box atol=1e-3u"m"
         @test r.final.energy < tau.energy
 
         # Inside its box it is a final state as it stands.
         inside = at(15, 1e8u"GeV", box - 50.0u"m")
-        r = _charged_macrostep(inside, END, prem, bvh)
+        r = _charged_macrostep(inside, prof, END, prem, bvh, Random.MersenneTwister(1))
         @test r.final === inside
         @test isempty(r.pushes)
 
         # Far outside its box it decays first and hands on its ν_τ, placed at the
         # decay vertex: between its start and its box edge.
-        box = _lepton_box_length(at(15, 1e6u"GeV", 0.0u"m"))
+        box = _lepton_box_length(at(15, 1e6u"GeV", 0.0u"m"), prof)
         tau = at(15, 1e6u"GeV", box + 5.0u"km")
         PP.set_random_seed(Int32(1))
-        r = _charged_macrostep(tau, END, prem, bvh)
+        r = _charged_macrostep(tau, prof, END, prem, bvh, Random.MersenneTwister(1))
         @test r.final === nothing
         @test length(r.pushes) == 1
         @test r.pushes[1].pdg == ParticleType(16)
         @test box < dist(r.pushes[1]) < dist(tau)
         @test r.pushes[1].energy < tau.energy
 
-        # A muon's box is its rock range as a length; it too stops at the edge.
-        box = _lepton_box_length(at(13, 1e6u"GeV", 0.0u"m"))
+        # A muon's box is its rock range as a column depth, turned into a length along
+        # the neutrino's profile; it too stops at the edge.
+        box = _lepton_box_length(at(13, 1e6u"GeV", 0.0u"m"), prof)
+        @test box == _e_of_Xcd(prof, _muon_box(ParticleType(13), 1e6u"GeV"))
         mu = at(13, 1e6u"GeV", box + 50.0u"m")
         PP.set_random_seed(Int32(1))
-        r = _charged_macrostep(mu, END, prem, bvh)
+        r = _charged_macrostep(mu, prof, END, prem, bvh, Random.MersenneTwister(1))
         @test r.final !== nothing
         @test r.final.pdg == mu.pdg
         @test dist(r.final) ≈ box atol=1e-3u"m"
 
-        # A muon that ranges out short of its box is killed: no final, no ν_μ.
-        box = _lepton_box_length(at(13, 10.0u"GeV", 0.0u"m"))
+        # A muon that ranges out short of its box is absorbed: no final, no ν_μ.
+        box = _lepton_box_length(at(13, 10.0u"GeV", 0.0u"m"), prof)
         mu = at(13, 10.0u"GeV", box + 5.0u"km")
         PP.set_random_seed(Int32(1))
-        r = _charged_macrostep(mu, END, prem, bvh)
+        r = _charged_macrostep(mu, prof, END, prem, bvh, Random.MersenneTwister(1))
         @test r.final === nothing
         @test isempty(r.pushes)
+        @test r.ended == TamboSim.INJECTION_ABSORBED
+
+        # A lepton whose own ray crosses nothing (here: beyond the Earth, heading
+        # away from it) cannot reach its box: a trace mismatch, counted.
+        reset_propagation_anomalies!()
+        lost = Particle(ParticleType(15), 1e6u"GeV", 2.0e4u"km" * revd + END, revd)
+        r = _charged_macrostep(lost, prof, END, prem, bvh, Random.MersenneTwister(1))
+        @test r.final === nothing && isempty(r.pushes)
+        @test r.ended == TamboSim.INJECTION_TRACE_MISMATCH
+        @test propagation_anomalies() == Dict(:no_medium => 1)
+        reset_propagation_anomalies!()
     end
 
     @testset "Regenerated ν_τ follows the polarized τ-decay spectrum" begin
@@ -727,12 +921,13 @@ function run_propagate_through_earth_tests()
         END = first(ixs_mid).point
         revd = reverse(d_mid)
         E0 = 1e6u"GeV"
-        start = _lepton_box_length(Particle(ParticleType(15), E0, END, d_mid)) + 5.0u"km"
+        prof = _build_column_depth_profile(ixs_mid, prem, revd)
+        start = _lepton_box_length(Particle(ParticleType(15), E0, END, d_mid), prof) + 5.0u"km"
         rng = Random.MersenneTwister(11)
         PP.set_random_seed(Int32(11))
         frac = Float64[]
         for _ in 1:2000
-            r = _charged_macrostep(Particle(ParticleType(15), E0, start * revd + END, d_mid), END, prem, bvh, rng)
+            r = _charged_macrostep(Particle(ParticleType(15), E0, start * revd + END, d_mid), prof, END, prem, bvh, rng)
             length(r.pushes) == 1 && push!(frac, ustrip(NoUnits, r.pushes[1].energy / E0))
         end
         @test length(frac) == 2000          # γcτ ≈ 50 m at 1 PeV: every τ decays long before its box
@@ -770,7 +965,7 @@ function run_propagate_through_earth_tests()
         @test any(isempty, finals_e)
         @test all(f -> all(q -> q.pdg == ParticleType(12), f), finals_e)
 
-        # Killed and ranged-out chains are ordinary culls, not anomalies.
+        # Killed and ranged-out chains are ordinary absorption, not anomalies.
         @test isempty(propagation_anomalies())
     end
 
@@ -799,59 +994,60 @@ function run_propagate_through_earth_tests()
         @test _same_particle(far, near)   # only the label differs
     end
 
-    @testset "Deep leg selects PREM-density propagators" begin
-        cache = TamboSim._deep_propagator_cache
-        key(id, ρ) = (id, round(ustrip(u"g/cm^3", ρ), sigdigits=6))
+    @testset "PROPOSAL transport selects propagators by medium" begin
+        lazy = TamboSim._lazy_propagator_cache
+        rounded(m) = round(ustrip(u"g/cm^3", m.density); digits = 2)
         END = first(ixs_deep).point
 
-        # A muon at the deepest point of a long chord, capped inside its shell, so
-        # exactly one segment in one PREM shell is propagated.
+        # A muon at the deepest point of a long chord, capped inside its layer, so
+        # exactly one segment of mantle rock is propagated.
         L = last(ixs_deep).distance - first(ixs_deep).distance
         mu = Particle(ParticleType(13), 1e6u"GeV", (L / 2) * reverse(d_deep) + END, d_deep)
         fx = intersect_all(prem, bvh, Ray(mu))
-        ρ_shell = _prem_segment_densities(mu, fx, prem)[1]
-        @test ρ_shell > 3.3u"g/cm^3"      # mantle, nothing like crustal rock
-        @test fx[1].distance > 1.0u"km"   # the cap falls inside that segment
+        m_shell = first(segment_media(mu.position, fx, mu.direction, prem))
+        @test m_shell.density > 3.3u"g/cm^3"   # mantle, nothing like crustal rock
+        @test fx[1].distance > 1.0u"km"        # the cap falls inside that segment
 
-        empty!(cache)
-        PP.set_random_seed(Int32(11))
-        _, _, _, fs, reason = _run_proposal_segments(mu, prem, bvh; max_distance=1.0u"km", deep=true)
-        @test reason == :reached_cap
-        # The deep call built the propagator for that shell's density, and none
-        # for StandardRock's nominal density...
-        @test Set(keys(cache)) == Set([key(13, ρ_shell)])
-        # ...and used it: the same seed through that propagator by hand gives the
-        # same muon, and through a nominal-density one it does not.
-        function by_hand(rho)
+        for deep in (true, false)
+            empty!(lazy)
             PP.set_random_seed(Int32(11))
-            dir = mu.direction.point
-            st = PP.ParticleState(PP.PARTICLE_TYPE_MUMINUS, 0.0, 0.0, 0.0, dir[1], dir[2], dir[3],
-                                  ustrip(u"MeV", mu.energy); time=0.0, propagated_distance=0.0)
-            res = PP.propagate(deep_propagator(13, rho), st; max_distance=1e5, min_energy=0.0)
-            return PP.get_energy(PP.get_final_state(res)) * u"MeV"
+            _, _, _, fs, reason = _run_proposal_segments(mu, prem, bvh; max_distance=1.0u"km", deep)
+            @test reason == :reached_cap
+            # The call built the one propagator for that rock's density, with its cuts...
+            @test Set(keys(lazy)) == Set([(deep, 13, "StandardRock", rounded(m_shell))])
+            # ...and used it: the same seed through it by hand gives the same muon,
+            # and through a nominal-density one it does not.
+            function by_hand(m)
+                PP.set_random_seed(Int32(11))
+                dir = mu.direction.point
+                st = PP.ParticleState(PP.PARTICLE_TYPE_MUMINUS, 0.0, 0.0, 0.0, dir[1], dir[2], dir[3],
+                                      ustrip(u"MeV", mu.energy); time=0.0, propagated_distance=0.0)
+                res = PP.propagate(_propagator(13, m; deep), st; max_distance=1e5, min_energy=0.0)
+                return PP.get_energy(PP.get_final_state(res)) * u"MeV"
+            end
+            @test fs.energy ≈ by_hand(m_shell) rtol=1e-12
+            @test !(fs.energy ≈ by_hand(STANDARD_ROCK))
         end
-        @test fs.energy ≈ by_hand(ustrip(u"g/cm^3", ρ_shell)) rtol=1e-12
-        @test !(fs.energy ≈ by_hand(ustrip(u"g/cm^3", ROCK_DENSITY)))
-        # The near-detector propagators are a separate cache.
-        empty!(cache)
-        _run_proposal_segments(mu, prem, bvh; max_distance=1.0u"km")
-        @test isempty(cache)
 
-        # Near the detector the ray alternates rock and valley air: rock segments
-        # take their PREM shell density and air keeps its nominal density, so no
-        # segment runs at StandardRock's 2.65 g/cm³.
+        # Near the detector the ray alternates rock and valley air: rock takes the
+        # density of TauRunner's Earth at its depth (standard rock in the terrain and
+        # the 3 km under it, PREM below), and air keeps its nominal density.
         mu = Particle(ParticleType(13), 1e7u"GeV", 500.0u"m" * reverse(d_deep) + END, d_deep)
         fx = intersect_all(prem, bvh, Ray(mu))
-        is_rock = compute_density(fx, mu.direction) .> 1u"g/cm^3"
-        ρ_prem = _prem_segment_densities(mu, fx, prem)
-        @test any(is_rock)
-        @test any(.!is_rock)
+        media = segment_media(mu.position, fx, mu.direction, prem)
+        @test any(==(AIR), media)
+        @test any(==(STANDARD_ROCK), media)
+        lazy_key(m) = TamboSim.is_nominal(m) ? (true, 13, m.name, ustrip(u"g/cm^3", m.density)) :
+                                               (true, 13, m.name, rounded(m))
+        empty!(lazy)
         PP.set_random_seed(Int32(3))
         _, _, _, _, reason = _run_proposal_segments(mu, prem, bvh; deep=true)
         @test reason == :exited           # every segment was propagated
-        @test Set(keys(cache)) ==
-              Set(key(13, is_rock[k] ? ρ_prem[k] : AIR_DENSITY) for k in eachindex(fx))
-        @test haskey(cache, key(13, AIR_DENSITY))
-        @test !haskey(cache, key(13, ROCK_DENSITY))
+        @test Set(keys(lazy)) == Set(lazy_key.(media))
+        # With the config's cuts, the nominal media come from init_proposal's propagators.
+        empty!(lazy)
+        PP.set_random_seed(Int32(3))
+        _run_proposal_segments(mu, prem, bvh)
+        @test Set(keys(lazy)) == Set((false, 13, m.name, rounded(m)) for m in media if !TamboSim.is_nominal(m))
     end
 end

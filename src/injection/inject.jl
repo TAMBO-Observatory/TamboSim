@@ -1,9 +1,45 @@
-# Error state codes for injection failures
-const INJECTION_ERROR_NO_VISIBLE_TRIANGLES = -1
-const INJECTION_ERROR_NO_INTERSECTIONS = -2
-const INJECTION_ERROR_AIR_ONLY = -3
-const INJECTION_ERROR_INSUFFICIENT_INTERSECTIONS = -4
-const INJECTION_ERROR_RUNTIME = -5
+# =============================================================================
+# Injection outcome codes
+#
+# Why an injected event carries no weight, stored as the `id` of its initial state
+# (0 for an event that has a phase-space point). The event still counts in
+# `nevent`. Problems in the transport itself are not codes: they raise an error
+# and stop the run.
+#
+# The trajectory has no path through matter (the initial state is null: its
+# energy and position are NaN, its direction is kept):
+#   -1  INJECTION_NO_VISIBLE_TRIANGLES   No detector triangle faces the sampled
+#       direction without being shadowed by terrain. Also used by cosmic-ray
+#       injection.
+#   -2  INJECTION_NO_INTERSECTIONS       The ray traced back from the detector
+#       hits nothing: the direction comes from the sky.
+#   -3  INJECTION_AIR_ONLY               The ray crosses only air apart from the
+#       detector's own ground, which `mask_helper` masks.
+#   -4  INJECTION_INSUFFICIENT_INTERSECTIONS   Fewer than two intersections are
+#       left after masking. A ray that starts and ends outside a closed surface
+#       crosses it an even number of times, so on a closed mesh this does not
+#       happen: it points at a hole in the mesh.
+#
+# The neutrino's chain through the Earth ends without a final state:
+#   -5  INJECTION_ABSORBED               The chain is absorbed (the initial state
+#       is null): a muon stops before its box, a ν_e has a CC (its electron is not
+#       transported), or a charged lepton is made at or near rest.
+#   -6  INJECTION_TRACE_MISMATCH         A charged lepton's own trace toward the
+#       detector ends before its box, or crosses nothing (the initial state is
+#       null). Its trace and the neutrino's disagree about the geometry; this
+#       should not happen, and is also counted in `propagation_anomalies`.
+#   -7  INJECTION_BELOW_THRESHOLD        The neutrino reaches its stop below
+#       TauRunner's differential cross-section table (1 TeV), so no interaction is
+#       forced. A deliberate lower limit: such neutrinos are below TAMBO's range.
+#       The initial state keeps its energy and position.
+# =============================================================================
+const INJECTION_NO_VISIBLE_TRIANGLES = -1
+const INJECTION_NO_INTERSECTIONS = -2
+const INJECTION_AIR_ONLY = -3
+const INJECTION_INSUFFICIENT_INTERSECTIONS = -4
+const INJECTION_ABSORBED = -5
+const INJECTION_TRACE_MISMATCH = -6
+const INJECTION_BELOW_THRESHOLD = -7
 
 """
     DetectorProperties{T}
@@ -142,61 +178,134 @@ function validate_earth_trajectory(
     intersections = intersect_all(prem, bvh, ray)
 
     if isempty(intersections)
-        return nothing, INJECTION_ERROR_NO_INTERSECTIONS
+        return nothing, INJECTION_NO_INTERSECTIONS
     end
 
     mask = mask_helper(intersections, detector_region, revd)
     filtered = @views intersections[mask]
 
     if sum(mask) == 0
-        return nothing, INJECTION_ERROR_AIR_ONLY
+        return nothing, INJECTION_AIR_ONLY
     end
 
     if length(filtered) < 2
-        return nothing, INJECTION_ERROR_INSUFFICIENT_INTERSECTIONS
+        return nothing, INJECTION_INSUFFICIENT_INTERSECTIONS
     end
 
     return filtered, 0
 end
 
 """
-    force_interaction_vertex(
-        close_state::Particle,
-        xs::CrossSection,
-        intersections,
-        cs::CoordinateSystem,
-        d::Direction{T}
-    ) where {T<:Real}
+    force_interaction_vertex(close_state, prof, end_point, cs, d, rng; eout, sigma_tot)
+        -> (final_state, cd, density)
 
-Computes the final particle state after forcing an interaction.
+Places the forced charged-current vertex of the neutrino `close_state`, drawn
+with `rng`, and returns the outgoing charged lepton `final_state`, with energy
+`eout`, there.
+The vertex is placed as the neutrino, with CC + NC cross section `sigma_tot`, is
+absorbed across the forced region, more often near its far end; `sigma_tot = 0`
+places it uniformly in column depth.
 
-# Returns
-- `(final_state, eout, cd, density)` tuple with the interaction results.
+The forced region is the rest of the track, from where the neutrino stopped
+(`close_state.position`) to END (`end_point`), and its column depth is read from
+the track's profile `prof`, the one the neutrino was transported over. The stop
+is decided in one place, `_neutrino_stop`, so natural transport and the forcing
+tile the track wherever the stop falls: no overlap, and no gap between the
+neutrino's stop and the start of the forced region.
+
+`cd` is the column depth of the forced region and `density` the density at the
+vertex. The final state's time is zero: a lepton's clock starts at the
+interaction that makes it.
 """
 function force_interaction_vertex(
     close_state::Particle,
-    xs::CrossSection,
-    intersections,
+    prof,
+    end_point::Coordinate,
     cs::CoordinateSystem,
-    d::Direction{T}
+    d::Direction{T},
+    rng::AbstractRNG;
+    eout,
+    sigma_tot,
 ) where {T<:Real}
     revd = reverse(d)
-    eout = rand(xs, close_state.energy)
-    pdg_in = Int(close_state.pdg)
-    pdg_out = pdg_in > 0 ? ParticleType(pdg_in - 1) : ParticleType(pdg_in + 1)
+    λ = sigma_tot > 0.0u"cm^2" ? uconvert(u"g/cm^2", ISOSCALAR_NUCLEON_MASS / sigma_tot) : Inf * u"g/cm^2"
+    pdg_out = _charged_partner(close_state.pdg)
 
-    if abs(Int(pdg_out)) == 15
-        range = particle_vacuum_range(pdg_out, eout)
-        distance, cd, density = find_vertex_distance_by_distance(revd, range, intersections)
-    else
-        range = particle_rock_range(eout, pdg_out)
-        distance, cd, density = find_vertex_distance_by_cd(revd, range, intersections)
-    end
+    # The forced region: from the neutrino's stop to END, for every flavor.
+    forced_length = _dist_from_end(end_point, close_state.position)
+    forced_length > 0.0u"m" ||
+        error("force_interaction_vertex: the neutrino stopped at END; nothing left to force over")
+    cd = _Xcd_of_e(prof, forced_length)
+    distance = _e_of_Xcd(prof, _vertex_column_depth(cd, λ, rng))
+    density = _density_at(prof, distance)
 
-    pout = Coordinate(first(intersections).point.point + revd.point * distance, cs)
+    pout = Coordinate(end_point.point + revd.point * distance, cs)
     final_state = Particle(pdg_out, eout, pout, d)
 
-    return final_state, eout, cd, density
+    return final_state, cd, density
+end
+
+"""
+    _cc_interaction(close_state, rng, trxs = _tr_xs[]) -> (sigma, eout, dsigma)
+
+Charged-current cross section `sigma` of `close_state`, an outgoing-lepton
+energy `eout` drawn with `rng` from its differential cross section, and that differential
+cross section `dsigma`, dσ/dz at the drawn lepton energy fraction z
+([`_lepton_energy_fraction`](@ref)). All three come from TauRunner's cross
+sections, the ones `propagate_through_the_earth!` moves the neutrino with, so
+the forced interaction and the natural ones share one cross section.
+"""
+function _cc_interaction(close_state::Particle, rng::AbstractRNG, trxs = _tr_xs[])
+    E = ustrip(u"eV", close_state.energy)
+    tr_p = TR.Particle(TR.ParticleType(Int(close_state.pdg)), E, 0.0, trxs)
+    nutype = _nutype(close_state.pdg)
+    sigma = _tr_area(TR.total_cross_section(trxs, E, nutype, :CC))
+    TR.interact!(tr_p, :CC; rng)
+    z = _lepton_energy_fraction(E, tr_p.energy)
+    # TauRunner tabulates dσ/dz and its differential_cross_section returns the table
+    # divided by E (a dσ/dE_out); times E gives the table back.
+    dsigma = _tr_area(E * TR.differential_cross_section(trxs, E, z, nutype, :CC))
+    return sigma, _tr_energy(tr_p.energy), dsigma
+end
+
+"""
+    _lepton_energy_fraction(E_in, E_out) -> z
+
+The fraction z = 1 − y of the neutrino energy `E_in` that TauRunner's `interact!`
+gave the outgoing lepton, read back from the energy `E_out` it set (both in eV).
+`interact!` draws z and sets E_out = z (E_in − EMIN) + EMIN.
+"""
+_lepton_energy_fraction(E_in, E_out) = (E_out - TR.Particles.EMIN) / (E_in - TR.Particles.EMIN)
+
+"""
+    _total_cross_section(nu, trxs = _tr_xs[]) -> Quantity{cm^2}
+
+CC + NC cross section of the neutrino `nu` from TauRunner's cross sections, the
+one that sets how fast the propagation absorbs it.
+"""
+function _total_cross_section(nu::Particle, trxs = _tr_xs[])
+    E = ustrip(u"eV", nu.energy)
+    nutype = _nutype(nu.pdg)
+    return _tr_area(TR.total_cross_section(trxs, E, nutype, :CC) + TR.total_cross_section(trxs, E, nutype, :NC))
+end
+
+"TauRunner's name for the neutrino type of `pdg`: \"nu\" or \"nubar\"."
+_nutype(pdg) = Int(pdg) < 0 ? "nubar" : "nu"
+
+"""
+    _forced_energy_range(trxs = _tr_xs[]) -> (E_min, E_max)
+
+The neutrino energies at which TauRunner tabulates the CC differential cross
+section (1 TeV to 10¹² GeV for CSMS), from which `_cc_interaction` draws the
+lepton energy. Outside them the table returns its edge value, so a neutrino that
+reaches its stop below `E_min` is not forced to interact, and one above `E_max`
+is an error.
+"""
+function _forced_energy_range(trxs = _tr_xs[])
+    cc = [spl for ((_, _, interaction), spl) in trxs.differential_splines if interaction == :CC]
+    lo = maximum(spl -> first(spl.tx), cc)
+    hi = minimum(spl -> last(spl.tx), cc)
+    return _tr_energy(exp(lo)), _tr_energy(exp(hi))
 end
 
 """
@@ -210,7 +319,6 @@ function _inject_neutrino_event_impl(
     detector_region,
     as::UniformAngularSampler,
     pl::UnitfulPowerLawSampler,
-    xs::CrossSection,
     detector_triangles::Vector{Triangle{T}},
     detector_normals::Vector{Direction{T}},
     detector_bvh::BVHTree{T},
@@ -229,7 +337,7 @@ function _inject_neutrino_event_impl(
     )
 
     if isnothing(p)
-        return _create_null_neutrino_result(pdg, INJECTION_ERROR_NO_VISIBLE_TRIANGLES, d, cs, T)
+        return _create_null_neutrino_result(pdg, INJECTION_NO_VISIBLE_TRIANGLES, d, cs, T)
     end
 
     # Validate trajectory through Earth
@@ -246,27 +354,27 @@ function _inject_neutrino_event_impl(
     earth_entry = last(intersections).point
     initial_state = Particle(ParticleType(pdg), initial_energy, earth_entry, d)
 
-    # END of the track: the detector-side (closest) intersection. Computed once
-    # and handed to the through-Earth step so it references the same point that
-    # force_interaction_vertex independently reads as `first(intersections)`.
+    # END of the track, the detector-side (closest) intersection, and the column
+    # depth back from it: built once, shared by the through-Earth step and the forcing.
     end_point = first(intersections).point
+    prof = _build_column_depth_profile(intersections, prem, revd)
+
+    # Everything from here on is drawn from the event's own random state, so the
+    # event replays from its sampled trajectory, energy and `tr_seed` alone.
+    tr_seed = something(tr_seed, rand(UInt32))
+    rng = _seed_event_rng(tr_seed)
 
     local close_state, final_state, point
     try
-        # Propagate through Earth
-        finals = propagate_through_the_earth!(initial_state, intersections, end_point, prem, bvh, tr_seed)
+        finals, ended = propagate_through_the_earth!(initial_state, prof, end_point, prem, bvh, rng)
 
         # NeutrinoInjection carries a single injection_final_state.
         length(finals) > 1 &&
             error("_inject_neutrino_event_impl: propagate_through_the_earth! returned " *
                   "$(length(finals)) final states; NeutrinoInjection supports one")
-        # Empty (chain killed / absorbed / crossed no medium) -> null -> dropped below.
-        close_state = isempty(finals) ? Particle(T) : finals[1]
-
-        # Handle null particle from failed propagation
-        if isnan(close_state.energy)
-            return _create_null_neutrino_result(pdg, INJECTION_ERROR_RUNTIME, d, cs, T)
-        end
+        # No final state: `ended` says why (INJECTION_ABSORBED or INJECTION_TRACE_MISMATCH).
+        isempty(finals) && return _create_null_neutrino_result(pdg, ended, d, cs, T)
+        close_state = finals[1]
 
         theta, phi = cart_to_sph(d)
         area = sum(visible_areas)
@@ -278,23 +386,27 @@ function _inject_neutrino_event_impl(
             return initial_state, close_state, close_state, point
         end
 
-        # Check if energy is below cross-section threshold
-        if close_state.energy < minimum(xs.es)
-            return initial_state, close_state, Particle(T), nothing
+        E_min, E_max = _forced_energy_range()
+        if close_state.energy < E_min
+            below = Particle(INJECTION_BELOW_THRESHOLD, initial_state.pdg, initial_state.energy,
+                             initial_state.position, initial_state.direction)
+            return below, close_state, Particle(T), nothing
         end
+        close_state.energy <= E_max || error(
+            "_inject_neutrino_event_impl: the neutrino reached its stop at $(close_state.energy), " *
+            "above TauRunner's differential cross-section table (up to $E_max)")
 
-        # Force interaction for neutrino output. force_interaction_vertex derives
-        # END internally as first(intersections).point — the through-Earth step above 
-        # now uses the same end point, for consistency.
-        final_state, eout, cd, density = force_interaction_vertex(
-            close_state, xs, intersections, cs, d
+        # Force a CC interaction over the rest of the track, with the END, the
+        # profile and the cross sections the through-Earth step used.
+        sigma, eout, dsigma = _cc_interaction(close_state, rng)
+        sigma_tot = _total_cross_section(close_state)
+        final_state, cd, density = force_interaction_vertex(
+            close_state, prof, end_point, cs, d, rng; eout, sigma_tot
         )
 
-        sigma  = xs(close_state.energy)
-        dsigma = xs(close_state.energy, eout)
         point = ForcedNeutrinoInteractionPoint(
             initial_energy, theta, phi, area,
-            cd |> u"g/cm^2", density, sigma, dsigma,
+            cd |> u"g/cm^2", density, sigma, dsigma, sigma_tot,
         )
     catch
         # Never drop an event silently: it would still count in nevent and pull every
@@ -316,8 +428,7 @@ end
         detector_region,
         topography::Vector{Triangle{T}},
         as::UniformAngularSampler,
-        pl::UnitfulPowerLawSampler,
-        xs::CrossSection;
+        pl::UnitfulPowerLawSampler;
         detector_triangles::Union{Vector{Triangle{T}}, Nothing}=nothing,
         detector_normals::Union{Vector{Direction{T}}, Nothing}=nothing,
         detector_bvh::Union{BVHTree{T}, Nothing}=nothing,
@@ -331,10 +442,11 @@ Simulates the injection and initial interaction of a neutrino into the Earth.
 This function performs several steps:
 1. Samples a neutrino trajectory based on `as` and determines the detector element it targets.
 2. Constructs the initial neutrino `Particle` state, sampling its energy from `pl`.
-3. Propagates the neutrino through the Earth's media using an interface (e.g., `taurunner_interface`)
-   to determine its state near the interaction point (`close_state`).
-4. If the `close_state` is a neutrino, it forces an interaction (based on `xs`) and
-   determines the final state (`final_state`) and its interaction vertex.
+3. Propagates the neutrino through the Earth ([`propagate_through_the_earth!`](@ref))
+   to its stop near the detector (`close_state`).
+4. If the `close_state` is a neutrino, it forces a charged-current interaction
+   over the rest of the track and determines the final state (`final_state`) and
+   its interaction vertex.
 5. Builds a `PhaseSpacePoint` recording the per-event phase-space coordinates
    needed for downstream weighting.
 
@@ -347,21 +459,30 @@ This function performs several steps:
 - `topography::Vector{Triangle{T}}`: full triangulated terrain mesh.
 - `as::UniformAngularSampler`: Sampler for the angular distribution of injected particles.
 - `pl::UnitfulPowerLawSampler`: Sampler for the energy distribution of injected particles.
-- `xs::CrossSection`: Cross-section data for particle interactions.
 - `detector_triangles::Union{Vector{Triangle{T}}, Nothing}`: Optional pre-computed detector triangles. If `nothing`, derived from `topography[detector_region]`.
 - `detector_normals::Union{Vector{Direction{T}}, Nothing}`: Optional pre-computed detector normals. If `nothing`, computed from `detector_triangles`.
 - `detector_bvh::Union{BVHTree{T}, Nothing}`: Optional pre-computed BVH for detector triangles. If `nothing`, built from `detector_triangles`.
 - `detector_areas::Union{Vector{Quantity{T,ldim^2,typeof(u"m^2")}}, Nothing}`: Optional pre-computed detector areas. If `nothing`, computed from `detector_triangles`.
 - `epsilon`: A small offset distance to avoid self-intersections when casting rays (default: 1e-6 m).
-- `tr_seed`: Seed for the `taurunner_interface` (if used).
+- `tr_seed`: Seed of the event's through-Earth propagation and forced
+  interaction (see [`_seed_event_rng`](@ref)); drawn from the global RNG if
+  `nothing`. Direction, detector point and energy come from the global RNG.
 
 # Returns
 - `Tuple{Particle, Particle, Particle, Union{PhaseSpacePoint, Nothing}}`:
-    - `initial_state`: The initial `Particle` state at injection.
-    - `close_state`: The `Particle` state just before the final interaction or at detector entry.
-    - `final_state`: The `Particle` state after interaction, or the `close_state` if it's a charged lepton.
+    - `initial_state`: The initial `Particle` state at injection. Its `id` is 0, or,
+      for an event without a `point`, the outcome code saying why (the
+      `INJECTION_*` constants at the top of `src/injection/inject.jl`).
+    - `close_state`: The output of the through-Earth propagation: the neutrino at
+      its stop, or the charged lepton that reached its box.
+    - `final_state`: The charged lepton made at the forced vertex, or the
+      `close_state` if that is already a charged lepton.
     - `point`: A `PhaseSpacePoint` (forced-CC or upstream-converted) when the event
-      succeeded, otherwise `nothing` (failed/below-threshold paths).
+      succeeded, otherwise `nothing`.
+
+A charged lepton's time counts from the interaction that made it (the forced
+vertex, or the last CC upstream), so `final_state.time` is its flight time since
+then. Neutrino times carry no meaning.
 """
 function inject_neutrino_event(
     pdg::Int,
@@ -371,8 +492,7 @@ function inject_neutrino_event(
     detector_region,
     topography::Vector{Triangle{T}},
     as::UniformAngularSampler,
-    pl::UnitfulPowerLawSampler,
-    xs::CrossSection;
+    pl::UnitfulPowerLawSampler;
     detector_triangles::Union{Vector{Triangle{T}}, Nothing}=nothing,
     detector_normals::Union{Vector{Direction{T}}, Nothing}=nothing,
     detector_bvh::Union{BVHTree{T}, Nothing}=nothing,
@@ -398,7 +518,7 @@ function inject_neutrino_event(
     end
 
     return _inject_neutrino_event_impl(
-        pdg, prem, bvh, cs, detector_region, as, pl, xs,
+        pdg, prem, bvh, cs, detector_region, as, pl,
         detector_triangles, detector_normals, detector_bvh, detector_areas,
         epsilon, tr_seed
     )
@@ -413,7 +533,6 @@ end
         detector_region,
         as::UniformAngularSampler,
         pl::UnitfulPowerLawSampler,
-        xs::CrossSection,
         detector_props::DetectorProperties{T};
         epsilon=1e-6*u"m",
         tr_seed=nothing
@@ -430,7 +549,7 @@ and reused across events.
 detector_props = precompute_detector_properties(topography, detector_region)
 
 for i in 1:n_events
-    result = inject_neutrino_event(pdg, prem, bvh, cs, detector_region, as, pl, xs, detector_props)
+    result = inject_neutrino_event(pdg, prem, bvh, cs, detector_region, as, pl, detector_props)
 end
 ```
 """
@@ -442,13 +561,12 @@ function inject_neutrino_event(
     detector_region,
     as::UniformAngularSampler,
     pl::UnitfulPowerLawSampler,
-    xs::CrossSection,
     detector_props::DetectorProperties{T};
     epsilon=1e-6*u"m",
     tr_seed=nothing,
 ) where {T<:Real}
     return _inject_neutrino_event_impl(
-        pdg, prem, bvh, cs, detector_region, as, pl, xs,
+        pdg, prem, bvh, cs, detector_region, as, pl,
         detector_props.triangles, detector_props.normals,
         detector_props.bvh, detector_props.areas,
         epsilon, tr_seed
@@ -517,7 +635,7 @@ function inject_cosmicray_event(
     if isnothing(p)
         coord = Coordinate([NaN, NaN, NaN].*u"m", cs)
         dir = Direction([NaN, NaN, NaN], cs)
-        nan_particle = Particle(INJECTION_ERROR_NO_VISIBLE_TRIANGLES, ParticleType(pdg), NaN*u"GeV", coord, dir)
+        nan_particle = Particle(INJECTION_NO_VISIBLE_TRIANGLES, ParticleType(pdg), NaN*u"GeV", coord, dir)
         return nan_particle, nan_particle, nothing
     end
 
@@ -604,9 +722,11 @@ const _INJECTION_COMMON_KEYS = (
 
 The keys `[injection]` may hold, by `strategy`. Every strategy reads
 `strategy`, `nevent`, `seed`, the power law (`gamma`, `emin`, `emax`) and the
-angular ranges; the neutrino strategies add `pdg` and `xs_location`, and
-`CosmicRayInjection` adds `pdg` or `A` and `Z`, and `altitude`. A key that only
-another strategy reads is rejected too: it would be ignored.
+angular ranges; the neutrino strategies add `pdg`, and `CosmicRayInjection`
+adds `pdg` or `A` and `Z`, and `altitude`. A key that only another strategy
+reads is rejected too: it would be ignored. The neutrino strategies also accept
+`xs_location`, which they ignore with a warning: injection takes its cross
+sections from TauRunner.
 """
 const INJECTION_CONFIG_KEYS = Dict(
     "NeutrinoInjection"     => (_INJECTION_COMMON_KEYS..., "pdg", "xs_location"),
@@ -683,12 +803,15 @@ in place by:
    - `<prefix>_initial_state`          — the hypothetical primary at the
      Earth entry point with source-spectrum energy. Position is the
      outermost intersection of the backward ray with the terrain or
-     PREM sphere; energy is a draw from the source power law.
-   - `<prefix>_taurunner_output_state` — TauRunner's output: the particle
-     (neutrino or tau) at the point where the stopping condition fired,
-     somewhere along the path through the Earth toward the detector.
-   - `<prefix>_final_state`            — the forced CC interaction vertex
-     inside rock (omitted when no rock crossing is found along the trajectory).
+     PREM sphere; energy is a draw from the source power law. For an event
+     without a `phase_space_point`, its `id` is the outcome code saying why
+     (the `INJECTION_*` constants at the top of `src/injection/inject.jl`).
+   - `<prefix>_taurunner_output_state` — the through-Earth propagation's
+     output (the key keeps its historical name): the neutrino at its stop, or
+     the charged lepton that reached its box.
+   - `<prefix>_final_state`            — the charged lepton the event hands on:
+     the one made at the forced CC vertex, or the one that reached its box.
+     Omitted when there is none.
    - `phase_space_point`               — per-event phase-space coordinates
      consumed downstream by `oneweight` / `oneweights`.
 
@@ -697,8 +820,9 @@ in place by:
   C, and D frames (typically loaded from a GCD bundle).
 - `config::Dict`: parsed `[injection]` TOML table. Must contain `"nevent"`;
   consults `"pdg"`, `"emin"`, `"emax"`, `"gamma"`, `"thetamin/max"`,
-  `"phimin/max"`, `"xs_location"`, and `"seed"` (RNG seed). Any other key
-  but `"strategy"` is an error ([`check_injection_config`](@ref)).
+  `"phimin/max"`, and `"seed"` (RNG seed). `"xs_location"` is ignored with a
+  warning; any other key but `"strategy"` is an error
+  ([`check_injection_config`](@ref)).
 
 # Keyword arguments
 - `prefix::String`: namespace under which states and the config snapshot
@@ -713,6 +837,22 @@ function inject_neutrinos!(
     strategy = get(config, "strategy", "NeutrinoInjection")
     check_injection_config(config, strategy == "MuonNeutrinoInjection" ? strategy :
                                    "NeutrinoInjection")
+    # Each strategy hands its final lepton on in its own way: NeutrinoInjection sends
+    # the τ's decay products to CORSIKA, MuonNeutrinoInjection the muon itself.
+    flavor = strategy == "MuonNeutrinoInjection" ? 14 : 16
+    abs(Int(config["pdg"])) == flavor || error(
+        "inject_neutrinos!: strategy $(repr(strategy)) injects pdg ±$flavor, not $(config["pdg"]). " *
+        "Use \"NeutrinoInjection\" for ν_τ (±16) or \"MuonNeutrinoInjection\" for ν_μ (±14); " *
+        "no strategy injects ν_e yet.")
+    haskey(config, "xs_location") && @warn "inject_neutrinos!: ignoring `xs_location`; " *
+        "neutrino injection takes its cross sections from TauRunner. Remove it from the config."
+    if haskey(config, "emax")       # a missing key is reported where it is read
+        E_max = _forced_energy_range()[2]              # 1e12 GeV up to rounding
+        emax = config["emax"] * u"GeV"
+        emax <= E_max || emax ≈ E_max || error(
+            "inject_neutrinos!: emax = $(config["emax"]) GeV is above TauRunner's differential " *
+            "cross-section table (up to $E_max), where no interaction can be forced.")
+    end
     g_frame, m_frame, q_frames = _setup_injection(frames, config, prefix, "inject_neutrinos!")
     d_frame = m_frame.d_frame
 
@@ -728,6 +868,13 @@ function inject_neutrinos!(
     end
     is_proposal_available() ||
         error("inject_neutrinos!: PROPOSAL library not available; neutrino injection needs it")
+    # The τ and μ transport takes its cuts and cross sections from the last init_proposal.
+    ecut, vcut, cont = _config_cuts[]
+    xs = join(("$k: " * join(("$kk=$vv" for (kk, vv) in sort(collect(v); by = first)), ", ")
+               for (k, v) in sort(collect(_init_cross_sections[]); by = first)), "; ")
+    @info "inject_neutrinos!: PROPOSAL cross sections $xs; cuts ecut=$ecut, vcut=$vcut, " *
+          "continuous=$cont (deep leg: ecut=$(_DEEP_ECUT), vcut=$(_DEEP_VCUT))"
+    reset_propagation_anomalies!()
 
     prem            = g_frame["prem"]
     bvh             = g_frame["bvh"]
@@ -747,7 +894,6 @@ function inject_neutrinos!(
         deg2rad(config["phimin"]),
         deg2rad(config["phimax"]),
     )
-    cross_section = CrossSection(config["xs_location"])
     detector_triangles = detector_bvh.triangles
     detector_areas  = area.(detector_triangles)
     detector_normals = normal.(detector_triangles)
@@ -758,7 +904,7 @@ function inject_neutrinos!(
         istate, cstate, fstate, point = inject_neutrino_event(
             config["pdg"],
             prem, bvh, cs, detector_region, topography,
-            as, pl, cross_section;
+            as, pl;
             detector_areas=detector_areas,
             detector_normals=detector_normals,
             detector_bvh=detector_bvh,
@@ -773,6 +919,11 @@ function inject_neutrinos!(
         end
         point === nothing || (frame["phase_space_point"] = point)
     end
+
+    anomalies = propagation_anomalies()
+    isempty(anomalies) ||
+        @warn "inject_neutrinos!: some chains ended in a rare corner of the transport " *
+              "(see `propagation_anomalies`)" anomalies
 end
 
 """

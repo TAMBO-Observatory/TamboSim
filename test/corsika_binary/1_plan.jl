@@ -121,13 +121,6 @@ function plan_one(config_path, env)
     injection_cfg = cfg["injection"]
     strategy = injection_cfg["strategy"]
 
-    # The cross-section table ships inside TamboSim resources.
-    if strategy == "NeutrinoInjection"
-        injection_cfg["xs_location"] = joinpath(
-            get_tambosim_path(), "resources", "cross_section_tables",
-            "cross_sections.h5") * ":CSMS_nutau"
-    end
-
     frames = load_frames(env.geometry)
 
     # PROPOSAL is initialised once, before injection, for both the tau

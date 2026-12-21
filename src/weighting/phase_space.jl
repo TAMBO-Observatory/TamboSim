@@ -25,7 +25,16 @@ struct ForcedNeutrinoInteractionPoint <: PhaseSpacePoint
     rho      :: Quantity{Float64, mdim/ldim^3, typeof(u"g/cm^3")}
     sigma    :: Quantity{Float64, ldim^2, typeof(u"cm^2")}
     dsigma   :: Quantity{Float64, ldim^2, typeof(u"cm^2")}
+    sigma_tot :: Quantity{Float64, ldim^2, typeof(u"cm^2")}   # CC + NC; 0 = linear interaction probability
 end
+
+# Files written before `sigma_tot` existed hold 8 fields: `load_frames` reads them
+# back with sigma_tot = 0, the linear probability they were weighted with.
+JLD2.rconvert(::Type{ForcedNeutrinoInteractionPoint}, nt::NamedTuple) =
+    ForcedNeutrinoInteractionPoint(nt.E, nt.theta, nt.phi, nt.area, nt.cd, nt.rho,
+                                   nt.sigma, nt.dsigma, get(nt, :sigma_tot, 0.0u"cm^2"))
+const _FRAMES_TYPEMAP = Dict("TamboSim.ForcedNeutrinoInteractionPoint" =>
+                             JLD2.Upgrade(ForcedNeutrinoInteractionPoint))
 
 struct UpstreamNeutrinoInteractionPoint <: PhaseSpacePoint
     E        :: Quantity{Float64, edim, typeof(u"GeV")}
@@ -136,9 +145,19 @@ function (ps::NeutrinoInjectionPS)(pt::ForcedNeutrinoInteractionPoint)
     mc  *= pt.rho / pt.cd
     mc  *= pt.dsigma / pt.sigma
 
-    # Physical interaction probability density along the trajectory
-    miso = speedoflight^(-2) * (938.27208816u"MeV" + 939.5654133u"MeV") / 2
-    phys  = pt.cd / miso
+    # Physical interaction probability density along the trajectory.
+    #
+    # The vertex is drawn as the neutrino is absorbed across the forced region and
+    # the lepton energy from TauRunner's differential cross section, the same
+    # densities the physics has, so the per-vertex factors rho/cd and dsigma cancel
+    # between `mc` and `phys`. What remains is the probability that the neutrino has
+    # a CC interaction somewhere in the forced region, of column depth cd:
+    # (σ_CC/σ_tot)(1 − exp(−σ_tot cd/m)). Frames written before σ_tot was stored
+    # load with σ_tot = 0, which gives the first-order term σ_CC cd/m they were
+    # weighted with.
+    τtot = uconvert(NoUnits, pt.cd * pt.sigma_tot / ISOSCALAR_NUCLEON_MASS)
+    phys  = pt.cd / ISOSCALAR_NUCLEON_MASS
+    phys *= τtot > 0 ? -expm1(-τtot) / τtot : 1.0
     phys *= pt.rho / pt.cd
     phys *= pt.dsigma
 

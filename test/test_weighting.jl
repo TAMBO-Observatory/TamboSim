@@ -29,7 +29,7 @@ function _old_mc_density(area, emin, emax, gamma, thetamin, thetamax, phimin, ph
 end
 
 function _old_phys_density(cd, density, dsigma)
-    miso = TamboSim.speedoflight^(-2) * (938.27208816u"MeV" + 939.5654133u"MeV") / 2
+    miso = TamboSim.ISOSCALAR_NUCLEON_MASS
     p  = cd / miso
     p *= density / cd
     p *= dsigma
@@ -52,6 +52,8 @@ end
 function run_weighting_tests()
     @testset "PhaseSpace functors" begin
         test_forced_neutrino_functor_matches_old_formula()
+        test_forced_neutrino_exact_interaction_probability()
+        test_forced_neutrino_point_from_old_file()
         test_upstream_neutrino_functor_matches_old_formula()
         test_cr_functor_matches_old_formula()
         test_compatibility_energy_out_of_bounds()
@@ -109,9 +111,10 @@ end
 function test_forced_neutrino_functor_matches_old_formula()
     ps = _test_neutrino_ps()
     # Distinct sigma vs dsigma so a swap between the two would actually fail.
+    # sigma_tot = 0: the linear interaction probability of the old formula.
     pt = ForcedNeutrinoInteractionPoint(1e4u"GeV", π/4, 1.0, 500.0u"m^2",
                                         100.0u"g/cm^2", 2.65u"g/cm^3",
-                                        2e-36u"cm^2", 7e-38u"cm^2")
+                                        2e-36u"cm^2", 7e-38u"cm^2", 0.0u"cm^2")
 
     result = ps(pt)
 
@@ -121,6 +124,34 @@ function test_forced_neutrino_functor_matches_old_formula()
     expected = uconvert(u"GeV^-1 * m^-2 * sr^-1", mc / phys)
 
     @test ustrip(u"GeV^-1 * m^-2 * sr^-1", result) ≈ ustrip(u"GeV^-1 * m^-2 * sr^-1", expected)
+end
+
+function test_forced_neutrino_exact_interaction_probability()
+    # The weight of a forced event is the probability that the neutrino interacts
+    # (CC) in the forced region: (σ_CC/σ_tot)(1 − exp(−σ_tot X/m)), not its linear term.
+    ps = _test_neutrino_ps()
+    σcc, σtot, dσ = 4e-33u"cm^2", 6e-33u"cm^2", 7e-35u"cm^2"
+    miso = TamboSim.ISOSCALAR_NUCLEON_MASS
+    point(X, σt) = ForcedNeutrinoInteractionPoint(1e4u"GeV", π/4, 1.0, 500.0u"m^2",
+                                                  X, 2.65u"g/cm^3", σcc, dσ, σt)
+    for X in (1e3u"g/cm^2", 1e6u"g/cm^2", 1e8u"g/cm^2")      # thin forced region to ~0.4 interaction lengths
+        lin, ex = ps(point(X, 0.0u"cm^2")), ps(point(X, σtot))
+        τ = uconvert(NoUnits, X * σtot / miso)
+        # the weight is 1 / the functor, so the ratio is P_exact / P_linear
+        @test lin / ex ≈ (-expm1(-τ) / τ) rtol=1e-10
+    end
+end
+
+function test_forced_neutrino_point_from_old_file()
+    # The example outputs predate `sigma_tot` and hold 8-field points: they load
+    # with sigma_tot = 0, the linear probability they were weighted with.
+    frames = load_frames(joinpath(get_tambosim_path(), "examples", "resources",
+                                  "example_output.jld2"))
+    pts = [q["phase_space_point"] for q in frames.q_frames if haskey(q, "phase_space_point")]
+    forced = filter(p -> p isa ForcedNeutrinoInteractionPoint, pts)
+    @test !isempty(forced)
+    @test all(p -> p.sigma_tot == 0.0u"cm^2", forced)
+    @test all(p -> p.sigma > 0.0u"cm^2" && p.cd > 0.0u"g/cm^2", forced)
 end
 
 function test_upstream_neutrino_functor_matches_old_formula()

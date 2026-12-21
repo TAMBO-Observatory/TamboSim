@@ -22,9 +22,13 @@ function run_provenance_tests()
         end
         @test _owner_validation() == before
         # The owner check is off while the reader runs, and back afterwards
-        # even when the reader throws.
-        @test TamboSim._with_git_repo(_ -> _owner_validation(), pkgdir(TamboSim)) == 0
-        @test TamboSim._with_git_repo(_ -> error("boom"), pkgdir(TamboSim)) === nothing
+        # even when the reader throws. A repository of its own, since the
+        # package under test may be an install without `.git`.
+        mktempdir() do d
+            close(TamboSim.LibGit2.init(d))
+            @test TamboSim._with_git_repo(_ -> _owner_validation(), d) == 0
+            @test TamboSim._with_git_repo(_ -> error("boom"), d) === nothing
+        end
         @test _owner_validation() == before
     end
 

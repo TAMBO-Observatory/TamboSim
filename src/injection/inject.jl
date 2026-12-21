@@ -697,6 +697,7 @@ function _setup_injection(frames::TamboFrames, config::Dict, prefix::String, fna
     end
     config_with_hash = merge(config, Dict("geometry_hash" => UInt(g_frame["geometry_hash"])))
     m_frame = Frame('M', Dict{String,Any}(prefix => config_with_hash), m_parents)
+    _stamp_provenance!(m_frame, prefix)
     push!(frames, m_frame)
     q_parents = Dict{Char,Frame}('M' => m_frame)
     for s in ('G', 'C', 'D')
@@ -724,7 +725,7 @@ The keys `[injection]` may hold, by `strategy`. Every strategy reads
 `strategy`, `nevent`, `seed`, the power law (`gamma`, `emin`, `emax`) and the
 angular ranges; the neutrino strategies add `pdg`, and `CosmicRayInjection`
 adds `pdg` or `A` and `Z`, and `altitude`. A key that only another strategy
-reads is rejected too: it would be ignored. The neutrino strategies also accept
+reads gets a warning too: it is ignored. The neutrino strategies also accept
 `xs_location`, which they ignore with a warning: injection takes its cross
 sections from TauRunner.
 """
@@ -737,9 +738,10 @@ const INJECTION_CONFIG_KEYS = Dict(
 """
     check_injection_config(config::AbstractDict, strategy::AbstractString) -> nothing
 
-Throw an error naming every key of the `[injection]` table `config` that
-`strategy` does not read (see [`INJECTION_CONFIG_KEYS`](@ref)). The injection
-backends call it before doing anything else.
+Warn about every key of the `[injection]` table `config` that `strategy` does
+not read (see [`INJECTION_CONFIG_KEYS`](@ref)); those keys are ignored, and
+become an error in TamboSim 2.0. An unknown `strategy` is an error. The
+injection backends call it before doing anything else.
 """
 function check_injection_config(config::AbstractDict, strategy::AbstractString)
     haskey(INJECTION_CONFIG_KEYS, strategy) || error(
@@ -759,8 +761,8 @@ to the matching backend:
 - `"MuonNeutrinoInjection"`   → [`inject_neutrinos!`](@ref) (same physics; routes muon to CORSIKA directly)
 - `"CosmicRayInjection"`      → [`inject_cosmicrays!`](@ref)
 
-Errors loudly if `strategy` is missing or not recognized, or if `config` holds
-a key the strategy does not read ([`check_injection_config`](@ref)). The
+Errors loudly if `strategy` is missing or not recognized, and warns about any
+key the strategy does not read ([`check_injection_config`](@ref)). The
 backends remain callable directly for tests and power users.
 """
 function inject!(
@@ -821,7 +823,7 @@ in place by:
 - `config::Dict`: parsed `[injection]` TOML table. Must contain `"nevent"`;
   consults `"pdg"`, `"emin"`, `"emax"`, `"gamma"`, `"thetamin/max"`,
   `"phimin/max"`, and `"seed"` (RNG seed). `"xs_location"` is ignored with a
-  warning; any other key but `"strategy"` is an error
+  warning; so is any other key but `"strategy"`
   ([`check_injection_config`](@ref)).
 
 # Keyword arguments
@@ -833,7 +835,7 @@ function inject_neutrinos!(
     config::Dict;
     prefix::String="injection"
 )
-    # Both neutrino strategies read the same keys; name the config's own in errors.
+    # Both neutrino strategies read the same keys; name the config's own in warnings.
     strategy = get(config, "strategy", "NeutrinoInjection")
     check_injection_config(config, strategy == "MuonNeutrinoInjection" ? strategy :
                                    "NeutrinoInjection")
@@ -980,7 +982,7 @@ so the close- and final-state-of-the-CC-vertex machinery is not needed.
 - `frames::TamboFrames`: container to mutate; must already contain G, C, D.
 - `config::Dict`: parsed config table. Must contain `"nevent"`, and
   either `"pdg"` or both `"A"` and `"Z"` (mass and atomic number). A key
-  `CosmicRayInjection` does not read is an error
+  `CosmicRayInjection` does not read is ignored with a warning
   ([`check_injection_config`](@ref)).
 
 # Keyword arguments

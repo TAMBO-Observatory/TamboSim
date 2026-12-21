@@ -3,9 +3,9 @@
     CORSIKA_CONFIG_KEYS
 
 Every key the `[corsika]` table may hold. [`check_corsika_config`](@ref)
-rejects any other key, so a misspelt or retired key stops the run instead of
-being ignored, and then stamped on the M frame as though it had been used.
-A new key that [`corsika_run!`](@ref) or [`build_corsika_argv`](@ref) reads
+warns about any other key, so a misspelt or retired key is reported instead of
+being silently ignored. The key is still stamped on the M frame with the rest of
+the config, as a record of what was given. A new key that [`corsika_run!`](@ref) or [`build_corsika_argv`](@ref) reads
 must be added here.
 """
 const CORSIKA_CONFIG_KEYS = (
@@ -24,13 +24,29 @@ const CORSIKA_CONFIG_KEYS = (
 """
     check_corsika_config(config::AbstractDict) -> nothing
 
-Throw an error naming every key of the `[corsika]` table `config` that is not
-in [`CORSIKA_CONFIG_KEYS`](@ref). [`corsika_run!`](@ref) calls it before doing
-anything else, and [`build_corsika_argv`](@ref) calls it too, for callers that
-build argv directly.
+Warn about every key of the `[corsika]` table `config` that is not in
+[`CORSIKA_CONFIG_KEYS`](@ref); those keys are ignored, and become an error in
+TamboSim 2.0. [`corsika_run!`](@ref) calls it before doing anything else, and
+[`build_corsika_argv`](@ref) calls it too, for callers that build argv
+directly (each set of unrecognized keys warns once per session, not per job).
 """
 check_corsika_config(config::AbstractDict) =
     _check_config_keys("[corsika]", config, CORSIKA_CONFIG_KEYS)
+
+"""
+    _gamma_ecut(config::AbstractDict) -> Union{Nothing, Unitful.Energy}
+
+The optional photon cut `[corsika] gamma_ecut`, given in GeV like the other
+cuts, as a `Quantity`; `nothing` when the key is absent. Errors unless it is a
+positive, finite number (`true` is not one).
+"""
+function _gamma_ecut(config::AbstractDict)
+    haskey(config, "gamma_ecut") || return nothing
+    x = config["gamma_ecut"]
+    (x isa Real && !(x isa Bool) && isfinite(x) && x > 0) || error(
+        "[corsika] gamma_ecut must be a positive number (GeV), got $(repr(x))")
+    return Float64(x) * u"GeV"
+end
 
 """
     site_file_path(config::Dict) -> String
@@ -176,7 +192,7 @@ Build the argv vector for one invocation of `tambo_shower`.
   `false`; passes `--force` to the binary), `"time_command"` (default
   unset; when set to e.g. `["/usr/bin/time", "-v"]` it is prepended to
   argv so each `tambo_shower` call is wrapped by that timing command).
-  Any key not in [`CORSIKA_CONFIG_KEYS`](@ref) is an error.
+  Any key not in [`CORSIKA_CONFIG_KEYS`](@ref) is ignored with a warning.
 """
 function build_corsika_argv(job::NamedTuple, mesh_paths::NamedTuple, ecuts, config::Dict)
     check_corsika_config(config)
@@ -222,12 +238,9 @@ function build_corsika_argv(job::NamedTuple, mesh_paths::NamedTuple, ecuts, conf
         "--emthin",      string(thinning),
         "-f",            job.outdir,
     ]
-    if haskey(config, "gamma_ecut")
-        gamma_ecut = config["gamma_ecut"]
-        gamma_ecut isa Real || error(
-            "[corsika] gamma_ecut must be a number (GeV), got $(repr(gamma_ecut))")
-        append!(argv, ["--gammacut", string(Float64(gamma_ecut))])
-    end
+    gamma_ecut = _gamma_ecut(config)
+    isnothing(gamma_ecut) ||
+        append!(argv, ["--gammacut", string(ustrip(u"GeV", gamma_ecut))])
     if !isempty(mesh_paths.terrain)
         append!(argv, ["--terrain-mesh", mesh_paths.terrain])
     end
@@ -337,7 +350,8 @@ decay product) and `CosmicRayInjection` (one shower per primary).
 
 Steps performed in order:
 
-1. Stamps `config` onto the M frame at `m[prefix]`.
+1. Stamps `config` onto the M frame at `m[prefix]`, and the running TamboSim
+   version at `m["provenance"][prefix]`.
 2. Dumps `obs_surface.ply` and (optionally) `terrain.ply` under
    `base_outdir`.
 3. Enumerates jobs via [`plan_corsika_jobs`](@ref) — deterministic given
@@ -387,7 +401,8 @@ Q-frame `corsika_directories` always reflects the *full* job list from
 
 # Config keys
 `config` is checked against [`CORSIKA_CONFIG_KEYS`](@ref) before anything
-else happens: an unrecognized key is an error.
+else happens: an unrecognized key is ignored with a warning (an error from
+TamboSim 2.0).
 - `"corsika_path"`, `"site_file"`, `"em_ecut"`, `"mu_ecut"`, `"hadron_ecut"` — required
 - `"seed"` — optional; randomized + stored if missing
 - `"gamma_ecut"`, `"hadron_model"`, `"thinning"`, `"nevent"`,
@@ -404,10 +419,12 @@ function corsika_run!(
     prefix::String="corsika",
 )
     check_corsika_config(config)
+    _gamma_ecut(config)  # a bad value fails here, before any mesh is written
     m_frame = _get_last_frame(frames, 'M')
     g_frame = m_frame.g_frame
     d_frame = m_frame.d_frame
     m_frame[prefix] = config
+    _stamp_provenance!(m_frame, prefix)
 
     if !haskey(config, "seed")
         @warn "Deciding seed via RNG and adding to configuration"

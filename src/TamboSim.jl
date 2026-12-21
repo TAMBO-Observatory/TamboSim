@@ -29,6 +29,7 @@ export PhaseSpace,
        get_git_tag,
        is_git_dirty,
        get_version_string,
+       tambosim_provenance,
        relativize!,
        upwards_ray_at,
        is_above_topography,
@@ -63,6 +64,7 @@ using JSON3
 using LibGit2
 using LinearAlgebra
 using Parquet2
+import Pkg
 using PrecompileTools
 using Printf: @sprintf
 import QuadGK

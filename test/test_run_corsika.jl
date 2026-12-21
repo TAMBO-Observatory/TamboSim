@@ -84,8 +84,7 @@ function run_corsika_orchestrator_tests()
     @testset "shipped site files" begin
         test_shipped_site_files()
     end
-    # Read-only: the rejected corsika_run! call must fail before it stamps
-    # anything, which the test checks.
+    # Read-only: its corsika_run! call runs on a copy of `cr_frames`.
     @testset "[corsika] key check" begin
         test_corsika_key_check(cr_frames)
     end
@@ -324,9 +323,23 @@ function test_argv_gamma_ecut(frames)
     # The photon cut does not replace the e± cut.
     @test argv[findfirst(==("--emcut"), argv) + 1] == "0.001"
 
-    bad_cfg = copy(cfg)
-    bad_cfg["gamma_ecut"] = "0.02"
-    @test_throws ErrorException build_corsika_argv(job, mesh_paths, ecuts, bad_cfg)
+    # A TOML integer is a number of GeV too.
+    int_cfg = copy(cfg)
+    int_cfg["gamma_ecut"] = 1
+    argv = build_corsika_argv(job, mesh_paths, ecuts, int_cfg)
+    @test argv[findfirst(==("--gammacut"), argv) + 1] == "1.0"
+
+    # Not a positive number (`true` is a Real): an error, and before
+    # corsika_run! writes the meshes.
+    for bad in ("0.02", true, 0.0, -0.02, NaN, Inf)
+        bad_cfg = copy(cfg)
+        bad_cfg["gamma_ecut"] = bad
+        @test_throws ErrorException build_corsika_argv(job, mesh_paths, ecuts, bad_cfg)
+        base_outdir = mktempdir()
+        @test_throws ErrorException corsika_run!(deepcopy(frames), bad_cfg, base_outdir;
+                                                 executor=(argv, job) -> nothing)
+        @test !isfile(joinpath(base_outdir, "obs_surface.ply"))
+    end
 end
 
 # ============================================================================
@@ -336,41 +349,39 @@ end
 # Tracked configs are checked whole in test_config_keys.jl.
 function test_corsika_key_check(frames)
     cfg = _default_corsika_config()
-    @test isnothing(TamboSim.check_corsika_config(cfg))
+    @test isnothing(@test_logs TamboSim.check_corsika_config(cfg))
 
     # FLUKA's environment is accepted, though TamboSim never reads it.
     fluka_cfg = merge(cfg, Dict{String,Any}("FLUPRO" => "/fluka", "FLUFOR" => "gfortran"))
-    @test isnothing(TamboSim.check_corsika_config(fluka_cfg))
+    @test isnothing(@test_logs TamboSim.check_corsika_config(fluka_cfg))
 
-    # A misspelt key: the binary's flag name instead of gamma_ecut.
+    # A misspelt key (the binary's flag name instead of gamma_ecut) warns, and
+    # is then ignored.
     bad_cfg = copy(cfg)
     bad_cfg["gammacut"] = 0.02
-    err = try
-        TamboSim.check_corsika_config(bad_cfg)
-        nothing
-    catch e
-        e
-    end
-    @test err isa ErrorException
-    @test occursin("\"gammacut\"", err.msg)
+    @test isnothing(@test_logs (:warn, r"\[corsika\].*\"gammacut\"") TamboSim.check_corsika_config(bad_cfg))
 
+    # build_corsika_argv checks every job, but warns once, and the key changes
+    # nothing: there is no --gammacut.
     job, _ = _one_real_job(frames)
     if !isnothing(job)
+        mesh_paths = (obs="/tmp/obs.ply", terrain="")
         ecuts = SVector{3, Float64}(1e-3, 1e-2, 1e-1) * u"GeV"
-        @test_throws ErrorException build_corsika_argv(
-            job, (obs="/tmp/obs.ply", terrain=""), ecuts, bad_cfg)
+        argvs = @test_logs (:warn, r"\"gammacut\"") [
+            build_corsika_argv(job, mesh_paths, ecuts, bad_cfg) for _ in 1:3]
+        @test all(==(build_corsika_argv(job, mesh_paths, ecuts, cfg)), argvs)
     end
 
-    # corsika_run! rejects it before it stamps a frame or writes a file.
-    m = _get_last_frame(frames, 'M')
-    had_corsika = haskey(m, "corsika")
-    base_outdir = joinpath(mktempdir(), "showers")
+    # corsika_run! warns once, then plans every job. A copy of `frames`, as
+    # corsika_run! stamps the frames it is given.
     records = []
-    @test_throws ErrorException corsika_run!(frames, bad_cfg, base_outdir;
-                                             executor=collect_jobs(records))
-    @test !ispath(base_outdir)
-    @test isempty(records)
-    @test haskey(m, "corsika") == had_corsika
+    logs, _ = Test.collect_test_logs() do
+        corsika_run!(deepcopy(frames), bad_cfg, mktempdir(); executor=collect_jobs(records))
+    end
+    @test count(l -> l.level == Base.CoreLogging.Warn &&
+                     occursin("\"gammacut\"", string(l.message)), logs) == 1
+    @test !isempty(records)
+    @test !any(r -> "--gammacut" in r.argv, records)
 end
 
 # ============================================================================
@@ -387,6 +398,7 @@ function test_collect_jobs_stamping(frames)
     m = _get_last_frame(frames, 'M')
     @test haskey(m, "corsika")
     @test m["corsika"] === cfg
+    check_tambosim_provenance(m["provenance"]["corsika"]["tambosim"])
 
     n_with_paths = count(f -> haskey(f, "corsika_directories"), frames.q_frames)
     @test n_with_paths > 0

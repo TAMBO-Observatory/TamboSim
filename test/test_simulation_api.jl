@@ -259,6 +259,9 @@ function test_proposal_config_stored()
     m_frame = TamboSim._get_last_frame(frames, 'M')
     @test haskey(m_frame.data, "proposal")
     @test m_frame.data["proposal"]["vcut"] == 0.5
+    # The injection stamp on the same M frame is kept alongside it.
+    @test keys(m_frame.data["provenance"]) ⊇ Set(["injection", "proposal"])
+    check_tambosim_provenance(m_frame.data["provenance"]["proposal"]["tambosim"])
 end
 
 function test_proposal_output_keys()

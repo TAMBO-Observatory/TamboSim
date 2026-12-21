@@ -5,12 +5,14 @@ TAMBO is a planned km-scale extended air shower array deployed along the face of
 The primary signature TAMBO will look for will be inclined air showers produced by the decays of tau leptons, themselves produced by tau-neutrino interactions in the opposing rock face. 
 These signals will need to be picked out from underneath a huge background of cosmic ray air showers. Cosmic ray air showers arriving from just above the opposite canyon horizon will trigger the detector at a huge rate; in addition, high energy inclined muons produced in these air showers can also punch through up to several kilometers of rock and produce secondary air showers of their own. 
 
-Modeling all these geometrical propagation effects will be important to understanding the separation between TAMBO's signal and background region. To do this, we rely on our Tambo's local CORSIKA 8 application `tambo_shower`, which lives at [src/corsika/tambo_shower/src/](../src/corsika/tambo_shower/src/). `tambo_shower` is built against the `tambo/mesh` branch of CORSIKA 8, at the commit pinned in [its build instructions](../src/corsika/tambo_shower/src/README.md): the mesh geometry developed by Jeff Lazar for TAMBO (CORSIKA MR !753), plus fixes and speedups under review upstream separately. 
+Modeling all these geometrical propagation effects will be important to understanding the separation between TAMBO's signal and background region. To do this, we rely on TamboSim's own CORSIKA 8 application `tambo_shower`, which lives at [src/corsika/tambo_shower/src/](../src/corsika/tambo_shower/src/). `tambo_shower` is built against the `tambo/mesh` branch of CORSIKA 8, at the commit pinned in [its build instructions](../src/corsika/tambo_shower/src/README.md): the mesh geometry developed by Jeff Lazar for TAMBO (CORSIKA MR !753), plus fixes and speedups under review upstream separately. 
 
 `tambo_shower` runs one shower per invocation. Given an injection point and a downstream intercept, it writes per-shower particle records that TamboSim then reads back and feeds into the detector simulation.
 
 
 ## Breakdown of how `tambo_shower` is built:
+
+The build steps, the pinned CORSIKA commit and the full CLI are in [`src/corsika/tambo_shower/src/README.md`](../src/corsika/tambo_shower/src/README.md).
 
 
 ## Detailed Q+A on CORSIKA internals:
@@ -175,7 +177,7 @@ Source pointers (CORSIKA 8, `tambo/mesh`):
 
 They are deleted cleanly, with a log line, and no further tracking. CORSIKA 8 has an explicit erase path for this case.
 
-The volume tree at the root is `Universe`, an infinite-radius `Sphere` whose `contains(p)` always returns true. Universe is *not* given any `HomogeneousMedium` or other model properties in `tambo_shower` — it is an empty container. Its direct child is the largest atmosphere layer (the 5000 km-radius outermost ball, in the shipped `colca.toml` site file). When a particle inside that outermost layer steps far enough outward to cross its surface, the tracking machinery in `Intersect.inl` resolves the next volume as `volumeNode.getParent()` — which is Universe. At that point `Cascade::step` (lines 278–281 of `Cascade.inl`) sees `nextVol == environment_.getUniverse().get()`, calls `particle.erase()` *before* updating the particle's logical node, and emits a log message reading:
+The volume tree at the root is `Universe`, an infinite-radius `Sphere` whose `contains(p)` always returns true. Universe is *not* given any `HomogeneousMedium` or other model properties in `tambo_shower` — it is an empty container. Its direct child is the largest atmosphere layer (the outermost ball, whose top is at 5000 km altitude in the shipped `colca.toml` site file). When a particle inside that outermost layer steps far enough outward to cross its surface, the tracking machinery in `Intersect.inl` resolves the next volume as `volumeNode.getParent()` — which is Universe. At that point `Cascade::step` (lines 278–281 of `Cascade.inl`) sees `nextVol == environment_.getUniverse().get()`, calls `particle.erase()` *before* updating the particle's logical node, and emits a log message reading:
 
 > `particle left physics world, is now in unknown space -> delete`
 

@@ -261,7 +261,7 @@ load.
 const GEOMETRY_CONFIG_KEYS = ("geometry_path",)
 
 """
-    check_config(config::AbstractDict; extra_keys=()) -> nothing
+    check_config(config::AbstractDict; extra_keys=(), inject=true) -> nothing
 
 Warn about every key in a whole TamboSim config that nothing reads:
 
@@ -277,11 +277,16 @@ Those keys are ignored, and become an error in TamboSim 2.0. Throw an error for
 a config no stage could run: a section that is not a table, or an
 `[injection]` table whose `strategy` is missing or unknown.
 
+Pass `inject=false` from a caller that never runs injection, such as templates
+4–6. A missing or unknown `strategy` is then not an error, and an `[injection]`
+table without a known one is checked against the keys of every strategy
+together.
+
 The stages check their own tables whenever they run, so this matters for code
 that loads a whole file: call it right after `TOML.parsefile`, so the warnings
 come before any work is done.
 """
-function check_config(config::AbstractDict; extra_keys=())
+function check_config(config::AbstractDict; extra_keys=(), inject::Bool=true)
     _check_config_keys("The config's top level", config, (CONFIG_SECTIONS..., extra_keys...))
     for name in CONFIG_SECTIONS
         haskey(config, name) || continue
@@ -292,10 +297,18 @@ function check_config(config::AbstractDict; extra_keys=())
         _check_config_keys("[geometry]", config["geometry"], GEOMETRY_CONFIG_KEYS)
     if haskey(config, "injection")
         injection = config["injection"]
-        haskey(injection, "strategy") || error(
-            "[injection] is missing `strategy`; set it to one of ",
-            join(repr.(sort!(collect(keys(INJECTION_CONFIG_KEYS)))), ", "), ".")
-        check_injection_config(injection, injection["strategy"])
+        strategy = get(injection, "strategy", nothing)
+        known = strategy isa AbstractString && haskey(INJECTION_CONFIG_KEYS, strategy)
+        if inject || known
+            strategy === nothing && error(
+                "[injection] is missing `strategy`; set it to one of ",
+                join(repr.(sort!(collect(keys(INJECTION_CONFIG_KEYS)))), ", "), ".")
+            check_injection_config(injection, strategy)
+        else
+            # Nothing here injects, so no strategy is needed to run.
+            _check_config_keys("[injection]", injection,
+                               sort!(union(values(INJECTION_CONFIG_KEYS)...)))
+        end
     end
     haskey(config, "proposal") && check_proposal_config(config["proposal"])
     haskey(config, "corsika") && check_corsika_config(config["corsika"])

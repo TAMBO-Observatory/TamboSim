@@ -110,6 +110,19 @@ function test_check_config_warns()
     bad = deepcopy(cfg)
     delete!(bad["injection"], "strategy")
     @test _rejects(() -> TamboSim.check_config(bad), "missing `strategy`")
+
+    # A caller that never injects (templates 4–6) needs no strategy, missing or
+    # unknown; the table's keys are then checked against every strategy's.
+    @test isnothing(@test_logs TamboSim.check_config(bad; inject=false))
+    bad["injection"]["strategy"] = "GlashowInjection"
+    @test _rejects(() -> TamboSim.check_config(bad), "unknown strategy")
+    @test isnothing(@test_logs TamboSim.check_config(bad; inject=false))
+    bad["injection"]["energy"] = 1
+    @test_logs (:warn, _has("[injection]", "\"energy\"")) TamboSim.check_config(bad; inject=false)
+    # A known strategy's own keys still apply.
+    bad = deepcopy(cfg)
+    bad["injection"]["A"] = 56
+    @test_logs (:warn, _has("NeutrinoInjection", "\"A\"")) TamboSim.check_config(bad; inject=false)
 end
 
 function test_injection_keys()

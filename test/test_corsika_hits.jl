@@ -240,7 +240,7 @@ function run_corsika_hits_tests()
             loaded = load_frames(path)
             prov = loaded.m_frames[end]["provenance"]["corsika_hits"]
             @test prov == m_frame["provenance"]["corsika_hits"]
-            @test prov["tambosim"]["git_hash"] isa String
+            check_tambosim_provenance(prov["tambosim"])
         end
     end
 

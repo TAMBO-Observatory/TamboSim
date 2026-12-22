@@ -1,20 +1,20 @@
 # Test case: terrain-mesh cropping path.
 #
-# Byte-identical to cr_proton_vertical except `max_radius_km = 30`, which
+# Identical to cr_proton_vertical except `max_radius_km = 30`, which
 # triggers the terrain crop + watertight-skirt path in `dump_to_ply`. Kept
 # as a controlled A/B against cr_proton_vertical: the shower physics should
 # be unaffected, but the cropped terrain mesh must still load and stay
-# watertight in the binary.
+# watertight in the binary. It runs 5 showers to cr_proton_vertical's 20, too
+# few for a stable median, so it has no statistical-consistency baseline.
 
 name = "cr_proton_vertical_crop"
 description = "Terrain-crop path: proton, 10 TeV, near-vertical, max_radius_km = 30."
-max_showers = 20           # showers to run — enough for a stable per-config median.
-baseline = true            # opt in to the statistical-consistency baseline.
+max_showers = 20           # a cap only: nevent below sets how many showers run.
 
 [injection]
 strategy = "CosmicRayInjection"
 seed     = 925
-nevent   = 5              # inject extra; max_showers caps how many actually run.
+nevent   = 5              # one shower each; too few for a baseline (see above).
 pdg      = 2212
 gamma    = 2.7
 emin     = 1.0e4

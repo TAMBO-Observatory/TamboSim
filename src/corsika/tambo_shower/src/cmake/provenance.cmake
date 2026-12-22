@@ -10,8 +10,10 @@
 # Untracked files are ignored: stray patches or build outputs in a checkout
 # do not change what gets compiled. safe.directory=* lets git read a checkout
 # owned by another user, such as the shared CORSIKA one on FASRC, which git
-# otherwise refuses ("dubious ownership"); both commands only read. Given on
-# the command line, it reaches the git processes run in submodules too.
+# otherwise refuses ("dubious ownership"); both commands only read. That check
+# exists because a checkout's own config can make git run commands, and
+# core.fsmonitor is one that `git status` runs, so it is switched off here.
+# Given on the command line, both reach the git processes run in submodules too.
 function(git_state dir pathspec prefix)
   set(${prefix}_HASH "unknown" PARENT_SCOPE)
   set(${prefix}_DIRTY -1 PARENT_SCOPE)
@@ -19,7 +21,7 @@ function(git_state dir pathspec prefix)
     return()
   endif()
   execute_process(
-    COMMAND "${GIT_EXECUTABLE}" -c safe.directory=* -C "${dir}" rev-parse HEAD
+    COMMAND "${GIT_EXECUTABLE}" -c safe.directory=* -c core.fsmonitor=false -C "${dir}" rev-parse HEAD
     OUTPUT_VARIABLE hash RESULT_VARIABLE rc
     OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
   if(NOT rc EQUAL 0)
@@ -27,7 +29,7 @@ function(git_state dir pathspec prefix)
   endif()
   set(${prefix}_HASH "${hash}" PARENT_SCOPE)
   execute_process(
-    COMMAND "${GIT_EXECUTABLE}" -c safe.directory=* -C "${dir}" status --porcelain --untracked-files=no -- ${pathspec}
+    COMMAND "${GIT_EXECUTABLE}" -c safe.directory=* -c core.fsmonitor=false -C "${dir}" status --porcelain --untracked-files=no -- ${pathspec}
     OUTPUT_VARIABLE status RESULT_VARIABLE rc ERROR_QUIET)
   if(rc EQUAL 0)
     if(status STREQUAL "")

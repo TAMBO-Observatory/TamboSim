@@ -83,7 +83,7 @@ outfile       = args["outfile"]
 corsika_dir   = args["corsika-dir"]
 
 config = TOML.parsefile(args["config"])
-TamboSim.check_config(config)   # warns about unknown keys here, before any work
+TamboSim.check_config(config; inject=false)   # warns about unknown keys here, before any work
 relativize!(config)
 geometry_file = something(args["geometry"], config["geometry"]["geometry_path"])
 

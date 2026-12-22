@@ -161,16 +161,16 @@ function assert_config(cfg_path, outdir, geometry, calib)
             end
         end
 
-        # # Statistical consistency — only when a committed baseline exists.
-        # baseline_path = joinpath(BASELINE_DIR, "$name.toml")
-        # if isfile(baseline_path)
-        #     @testset "statistical consistency" begin
-        #         stats = summary_stats([s.sd for s in showers])
-        #         assert_statistical_consistency(stats, TOML.parsefile(baseline_path))
-        #     end
-        # else
-        #     @info "No baseline for $name — statistical consistency skipped" baseline_path
-        # end
+        # Statistical consistency — only when a committed baseline exists.
+        baseline_path = joinpath(BASELINE_DIR, "$name.toml")
+        if isfile(baseline_path)
+            @testset "statistical consistency" begin
+                stats = summary_stats([s.sd for s in showers])
+                assert_statistical_consistency(stats, TOML.parsefile(baseline_path))
+            end
+        else
+            @info "No baseline for $name — statistical consistency skipped" baseline_path
+        end
 
     end
 end

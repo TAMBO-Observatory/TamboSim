@@ -35,16 +35,27 @@ if !@isdefined(__TAMBOSIM_TEST_SETUP_LOADED__)
     const speedoflight = 299_792_458.0u"m/s"
 
     # Checks a `m["provenance"][prefix]["tambosim"]` stamp against the loaded
-    # package. Tests run from a git clone, so the git fields must be filled.
+    # package, which may be a git clone or a copy installed by Pkg (no `.git`).
     function check_tambosim_provenance(p)
         @test p["version"] == string(pkgversion(TamboSim))
-        @test p["git_hash"] isa String && length(p["git_hash"]) == 40
-        @test p["git_hash"] == TamboSim.get_git_commit_hash(pkgdir(TamboSim))
-        @test p["dirty"] isa Bool
-        # Tests load TamboSim by path (test/Project.toml) or as the active
-        # project itself (CI), so there is no Pkg install to describe.
-        @test p["tree_hash"] === nothing
-        @test p["repo_rev"] === nothing
-        @test p["repo_url"] === nothing
+        hash = TamboSim.get_git_commit_hash(pkgdir(TamboSim))
+        if hash === nothing
+            @test p["git_hash"] === nothing
+            @test p["git_tag"] === nothing
+            @test p["dirty"] === nothing
+            # The active manifest identifies the install when it describes this
+            # copy (a [sources] or registry dependency), and not under Pkg.test.
+            for k in ("tree_hash", "repo_rev", "repo_url")
+                @test p[k] === nothing || p[k] isa String
+            end
+        else
+            @test p["git_hash"] == hash && length(hash) == 40
+            @test p["dirty"] isa Bool
+            # A clone is loaded by path (test/Project.toml) or as the active
+            # project itself (CI), so there is no Pkg install to describe.
+            @test p["tree_hash"] === nothing
+            @test p["repo_rev"] === nothing
+            @test p["repo_url"] === nothing
+        end
     end
 end

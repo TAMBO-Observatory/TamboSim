@@ -308,15 +308,15 @@ function run_injection_regression_tests()
     # with a finite energy would be a spurious final state far underground.
     #
     # Two fixed (global seed, tr_seed) events pin the contract: one absorbed, one
-    # whose muon reaches the detector. If TauRunner or PROPOSAL change materially,
-    # the seeds may need refreshing.
+    # whose muon reaches the detector. If TauRunner, PROPOSAL or the geometry
+    # fixture change materially, the seeds may need refreshing.
     @testset "MuonNeutrinoInjection: absorbed chains leave no final state" begin
         pl_munu = UnitfulPowerLawSampler(1.5, 3e5u"GeV", 1e9u"GeV")
 
         # absorbed: the event had a valid trajectory, and its chain ended empty
-        Random.seed!(247)
+        Random.seed!(8)
         istate_dead, _, fstate_dead, wp_dead = inject_neutrino_event(
-            14, prem, bvh, cs, detector_region, as, pl_munu, detector_props; tr_seed=UInt32(100247)
+            14, prem, bvh, cs, detector_region, as, pl_munu, detector_props; tr_seed=UInt32(100008)
         )
         @test istate_dead.id == TamboSim.INJECTION_ABSORBED
         @test isnan(fstate_dead.energy)

@@ -217,6 +217,10 @@ function run_earth_tests()
         test_dump_to_ply_d_frame_binary_roundtrip()
         test_dump_to_ply_bad_stream()
     end
+
+    @testset "shipped colca_valley_3000 fixture" begin
+        test_shipped_fixture_closed()
+    end
 end
 
 # -----------------------------------------------------------------------------
@@ -483,6 +487,35 @@ end
 function test_dump_to_ply_bad_stream()
     m_frame = Frame('M', Dict{String,Any}())
     @test_throws ErrorException dump_to_ply(m_frame, tempname() * ".ply")
+end
+
+# -----------------------------------------------------------------------------
+# Shipped geometry fixture
+# -----------------------------------------------------------------------------
+
+# Every shipped config points at this bundle, and `corsika_run!` hands its
+# G-frame surface to CORSIKA 8's ClosedMesh. It must be a closed, consistently
+# oriented sphere, and stay closable after the `max_radius_km` crop.
+function test_shipped_fixture_closed()
+    path = joinpath(get_tambosim_path(), "resources", "geometry", "colca_valley_3000.jld2")
+    g = load_frames(path).g_frames[end]
+    verts, faces = g["vertices"], g["faces"]
+    @test size(faces, 1) == 2 * size(verts, 1) - 4      # Euler: closed genus-0 triangulation
+    @test _boundary_edge_count(faces) == 0
+    @test _inconsistent_edge_count(faces) == 0
+    @test _signed_volume6(verts, faces) > 0
+
+    path_ply = tempname() * ".ply"
+    try
+        dump_to_ply(g, path_ply; max_radius_km=30, watertight_depth_m=10_000.0)
+        v, f = _parse_binary_ply(path_ply)
+        f = Int.(f) .+ 1
+        @test _boundary_edge_count(f) == 0
+        @test _inconsistent_edge_count(f) == 0
+        @test _signed_volume6(v, f) > 0
+    finally
+        isfile(path_ply) && rm(path_ply)
+    end
 end
 
 if abspath(PROGRAM_FILE) == @__FILE__

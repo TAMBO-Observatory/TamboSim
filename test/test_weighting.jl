@@ -143,10 +143,12 @@ function test_forced_neutrino_exact_interaction_probability()
 end
 
 function test_forced_neutrino_point_from_old_file()
-    # The example outputs predate `sigma_tot` and hold 8-field points: they load
-    # with sigma_tot = 0, the linear probability they were weighted with.
-    frames = load_frames(joinpath(get_tambosim_path(), "examples", "resources",
-                                  "example_output.jld2"))
+    # A frame file written before `sigma_tot` existed holds 8-field points: it loads
+    # with sigma_tot = 0, the linear probability it was weighted with. The fixture is
+    # examples/resources/example_output.jld2 as it was before the closed
+    # colca_valley_3000 mesh.
+    frames = load_frames(joinpath(get_tambosim_path(), "test", "resources",
+                                  "example_output_pre_sigma_tot.jld2"))
     pts = [q["phase_space_point"] for q in frames.q_frames if haskey(q, "phase_space_point")]
     forced = filter(p -> p isa ForcedNeutrinoInteractionPoint, pts)
     @test !isempty(forced)
@@ -386,7 +388,12 @@ function test_round_trip_oneweights_match_inline_formula()
                                    ps.thetamin, ps.thetamax, ps.phimin, ps.phimax,
                                    pt.E, pt.cd, pt.rho, pt.sigma, pt.dsigma)
             phys = _old_phys_density(pt.cd, pt.rho, pt.dsigma)
-            uconvert(u"GeV^-1 * m^-2 * sr^-1", mc / phys)
+            # The old formula weights with the linear interaction probability
+            # σ_CC X/m; a point with sigma_tot > 0 uses the exact one, smaller by
+            # (1 − e^(−τ))/τ, so its density is larger by the inverse.
+            τ = uconvert(NoUnits, pt.cd * pt.sigma_tot / TamboSim.ISOSCALAR_NUCLEON_MASS)
+            exact = τ > 0 ? τ / -expm1(-τ) : 1.0
+            uconvert(u"GeV^-1 * m^-2 * sr^-1", exact * mc / phys)
         elseif pt isa UpstreamNeutrinoInteractionPoint
             _old_surface_density(pt.area, ps.emin, ps.emax, ps.gamma,
                                  ps.thetamin, ps.thetamax, ps.phimin, ps.phimax, pt.E)

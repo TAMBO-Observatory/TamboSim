@@ -168,7 +168,18 @@ function run_injection_regression_tests()
     # Run both gammas once, reuse results across testsets
     r1 = run_injection(prem, bvh, cs, detector_region, detector_props, as, 1.0, n_events, seed)
     r2 = run_injection(prem, bvh, cs, detector_region, detector_props, as, 2.0, n_events, seed)
+    # Logged so a drift is readable straight off a CI log (Linux values differ
+    # from macOS ones at the level of the tolerances below).
+    for (gamma, r) in ((1.0, r1), (2.0, r2))
+        @info "Injection regression" gamma r.mean_log_e r.frac_successful r.frac_in_air r.n_successful r.n_in_air
+    end
 
+    # Baselined 2026-12-21 on macOS, after colca_valley_3000 became a closed
+    # mesh. The old fixture was every 10th face of the 30000 mesh, and its
+    # holes failed backward rays from the detector ("no intersections") and
+    # put rock vertices under open sky. With it closed, more events succeed
+    # (0.42 -> 0.50) and the injection final state is essentially never in air
+    # (0.100 -> 0, γ = 1).
     # ---- Gamma = 1.0 (flat spectrum) ----
     @testset "Injection gamma=1.0" begin
         # mean_log_e only depends on the energy sampler, not on the propagation: for
@@ -176,23 +187,21 @@ function run_injection_regression_tests()
         # events give σ = 0.016. Centered on the analytic value with ~3σ (the old
         # 7.228 ± 0.02 was one seed's draw, ~1σ wide, and tripped on any RNG change).
         @test isapprox(r1.mean_log_e, 7.239, atol=0.05)
-        # Seeds 925–934: mean 0.420, seed-to-seed sd 0.0055; the window is ~3.5 sd.
-        @test isapprox(r1.frac_successful, 0.420, atol=0.02)
-        # Decimated mesh has gaps, so more taus exit in air than with the full mesh:
-        # almost all of these are forced vertices in stretches the injection trace
-        # reads as rock. Seeds 925–934: mean 0.100, seed-to-seed sd 0.007; the
-        # window is ~3 sd.
-        @test isapprox(r1.frac_in_air, 0.100, atol=0.02)
+        # Seeds 925–934: mean 0.499, seed-to-seed sd 0.003; the window is ~3.5 sd.
+        @test isapprox(r1.frac_successful, 0.499, atol=0.01)
+        # On a closed mesh the injection final state is essentially never in air:
+        # seeds 925–934 give 0 to 2 events out of ~5000 (at most 0.0004).
+        @test isapprox(r1.frac_in_air, 0.0, atol=0.002)
     end
 
     # ---- Gamma = 2.0 (steeper spectrum) ----
     @testset "Injection gamma=2.0" begin
         # Analytic <log10 E> for E^-2 on [3e5, 1e9] GeV is 5.9104 (sd 0.430, σ = 0.007).
         @test isapprox(r2.mean_log_e, 5.910, atol=0.02)
-        # Seeds 925–934: mean 0.419, sd 0.0053.
-        @test isapprox(r2.frac_successful, 0.419, atol=0.02)
-        # Seeds 925–934: mean 0.073, sd 0.0056 (see γ = 1).
-        @test isapprox(r2.frac_in_air, 0.073, atol=0.017)
+        # Seeds 925–934: mean 0.498, sd 0.003.
+        @test isapprox(r2.frac_successful, 0.498, atol=0.01)
+        # Seeds 925–934: 0 or 1 event in air (see γ = 1).
+        @test isapprox(r2.frac_in_air, 0.0, atol=0.002)
     end
 
     # ---- Cross-gamma consistency ----
@@ -202,9 +211,8 @@ function run_injection_regression_tests()
 
         # Success fraction should be similar (geometry-driven, not energy-driven)
         @test isapprox(r1.frac_successful, r2.frac_successful, atol=0.05)
-
-        # Higher energy spectrum should have more events in air
-        @test r1.frac_in_air >= r2.frac_in_air
+        # (No in-air ordering between the two: on a closed mesh both are a
+        # handful of events out of ~5000, so their order is noise.)
     end
 
     # ---- Post-propagation regression (PROPOSAL lepton propagation) ----
@@ -233,16 +241,15 @@ function run_injection_regression_tests()
     # Phase 2: propagate, with the PROPOSAL setup made at the top of this file
 
     @testset "Post-propagation in-air fraction" begin
-        # Re-baselined 2026-11-29 with the v1.1 pins of PROPOSAL and TauRunner, from 10 seeds
-        # (this test's 925 and 1–9), each with the 1000 injections used here (~420 taus):
-        #   gamma = 1: 0.2025 ± 0.007 without the forced-injection fixes, 0.2054 ± 0.009 with them
-        #   gamma = 2: 0.1863 ± 0.005 without,                              0.1845 ± 0.005 with
-        # so the fixes don't move this fraction measurably (upstream taus born inside their box
-        # were only ~0.3 % of events). One run scatters by ~0.02 (binomial, ~420 taus), so the
+        # Re-baselined 2026-12-21 for the closed colca_valley_3000 mesh, from 10 seeds
+        # (this test's 925 and 1–9), each with the 1000 injections used here:
+        #   gamma = 1: 0.133 ± 0.018, gamma = 2: 0.103 ± 0.017.
+        # On the old fixture (0.20 and 0.185) its holes let the vertical in-air test
+        # escape from under rock. One run scatters by ~0.02 (binomial), so the
         # tolerance is ~3σ; it catches gross changes, not percent-level ones.
         for (gamma, fstates, expected_frac) in [
-            (1.0, fstates_g1, 0.20),
-            (2.0, fstates_g2, 0.185)
+            (1.0, fstates_g1, 0.133),
+            (2.0, fstates_g2, 0.103)
         ]
             n_prop_air = 0
             for (j, fs) in enumerate(fstates)
@@ -301,15 +308,15 @@ function run_injection_regression_tests()
     # with a finite energy would be a spurious final state far underground.
     #
     # Two fixed (global seed, tr_seed) events pin the contract: one absorbed, one
-    # whose muon reaches the detector. If TauRunner or PROPOSAL change materially,
-    # the seeds may need refreshing.
+    # whose muon reaches the detector. If TauRunner, PROPOSAL or the geometry
+    # fixture change materially, the seeds may need refreshing.
     @testset "MuonNeutrinoInjection: absorbed chains leave no final state" begin
         pl_munu = UnitfulPowerLawSampler(1.5, 3e5u"GeV", 1e9u"GeV")
 
         # absorbed: the event had a valid trajectory, and its chain ended empty
-        Random.seed!(247)
+        Random.seed!(8)
         istate_dead, _, fstate_dead, wp_dead = inject_neutrino_event(
-            14, prem, bvh, cs, detector_region, as, pl_munu, detector_props; tr_seed=UInt32(100247)
+            14, prem, bvh, cs, detector_region, as, pl_munu, detector_props; tr_seed=UInt32(100008)
         )
         @test istate_dead.id == TamboSim.INJECTION_ABSORBED
         @test isnan(fstate_dead.energy)

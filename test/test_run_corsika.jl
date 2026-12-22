@@ -47,9 +47,6 @@ function _default_corsika_config()
         "hadron_model" => "SIBYLL-2.3d",
         "thinning"     => 1e-6,
         "seed"         => 12345,
-        # The committed colca_valley_3000.jld2 fixture is non-manifold and
-        # cannot be made watertight; skip the terrain dump in tests.
-        "use_terrain_mesh" => false,
     )
 end
 
@@ -410,6 +407,9 @@ function test_collect_jobs_stamping(frames)
     end
 
     @test isfile(joinpath(base_outdir, "obs_surface.ply"))
+    # The terrain mesh is dumped by default (use_terrain_mesh = true), which
+    # needs the fixture's G-frame surface to be closed.
+    @test isfile(joinpath(base_outdir, "terrain.ply"))
 end
 
 # ============================================================================
@@ -434,6 +434,9 @@ function test_dump_to_file_via_config(frames)
     @test haskey(rec, :decay_id) && rec.decay_id == 1
     @test haskey(rec, :outdir) && startswith(rec.outdir, base_outdir)
     @test haskey(rec, :argv) && isa(rec.argv, AbstractVector)
+    i = findfirst(==("--terrain-mesh"), rec.argv)
+    @test !isnothing(i) && rec.argv[i + 1] == joinpath(base_outdir, "terrain.ply")
+    @test isfile(joinpath(base_outdir, "terrain.ply"))
 end
 
 if abspath(PROGRAM_FILE) == @__FILE__

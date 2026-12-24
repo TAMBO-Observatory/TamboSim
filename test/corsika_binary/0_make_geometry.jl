@@ -20,8 +20,8 @@ using Unitful
 using TamboSim
 
 # colca_valley.h5 carries several mesh resolutions as named groups. The
-# 30000-triangle group is the one used for production showers; the coarser
-# 3000 group is non-manifold and cannot form a watertight terrain mesh
+# 30000 group (179 996 triangles) is the one used for production showers; the
+# coarser 3000 group (17 996 triangles) is the shipped test fixture.
 const GROUPNAME    = "colca_valley_30000"
 const DETECTOR_KEY = "detector1"
 

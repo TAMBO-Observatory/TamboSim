@@ -340,28 +340,6 @@ function Base.show(io::IO, as::UniformAngularSampler)
     print(io, "UniformAngularSampler(θ: $(θmin_deg)°-$(θmax_deg)°, ϕ: $(ϕmin_deg)°-$(ϕmax_deg)°)")
 end
 
-"""
-    Base.show(io::IO, xs::CrossSection)
-
-Displays a CrossSection with energy range.
-"""
-function Base.show(io::IO, xs::CrossSection{T}) where {T}
-    emin_gev = ustrip(u"GeV", minimum(xs.es))
-    emax_gev = ustrip(u"GeV", maximum(xs.es))
-
-    function format_energy(e)
-        if e >= 1e6
-            return "$(round(e/1e6, digits=1)) PeV"
-        elseif e >= 1e3
-            return "$(round(e/1e3, digits=1)) TeV"
-        else
-            return "$(round(e, digits=1)) GeV"
-        end
-    end
-
-    print(io, "CrossSection{$T}(E: $(format_energy(emin_gev))-$(format_energy(emax_gev)), $(length(xs.es)) points)")
-end
-
 # ============================================================================
 # CORSIKA Types
 # ============================================================================
@@ -482,7 +460,8 @@ function Base.show(io::IO, ::MIME"text/plain", pt::ForcedNeutrinoInteractionPoin
     println(io, "  cd:     $(round(ustrip(u"g/cm^2", pt.cd),    digits=2)) g/cm²")
     println(io, "  rho:    $(round(ustrip(u"g/cm^3", pt.rho),   digits=3)) g/cm³")
     println(io, "  sigma:  $(@sprintf("%.3g", ustrip(u"cm^2", pt.sigma))) cm²")
-    print(io,   "  dsigma: $(@sprintf("%.3g", ustrip(u"cm^2", pt.dsigma))) cm²")
+    println(io, "  dsigma: $(@sprintf("%.3g", ustrip(u"cm^2", pt.dsigma))) cm²")
+    print(io,   "  sigma_tot: $(@sprintf("%.3g", ustrip(u"cm^2", pt.sigma_tot))) cm²")
 end
 
 # ============================================================================

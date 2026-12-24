@@ -29,6 +29,7 @@ export PhaseSpace,
        get_git_tag,
        is_git_dirty,
        get_version_string,
+       tambosim_provenance,
        relativize!,
        upwards_ray_at,
        is_above_topography,
@@ -54,18 +55,19 @@ export PhaseSpace,
 
 using Arrow
 using CoordinateTransformations
-using Dierckx: Spline1D, Spline2D
 using Distributions: Uniform, Poisson
 using Glob
 using HDF5
-using Integrals
 using JLD2: jldopen, JLDFile, load
+import JLD2
 using JSON3
 using LibGit2
 using LinearAlgebra
 using Parquet2
+import Pkg
 using PrecompileTools
 using Printf: @sprintf
+import QuadGK
 using ProgressMeter
 using Random
 using Rotations

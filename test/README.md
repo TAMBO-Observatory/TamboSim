@@ -13,12 +13,15 @@ manual `Pkg.develop` is needed.
 
 ## Running tests
 
-**Full suite** (canonical, used by CI):
+**Full suite**:
 
-```julia
-Pkg.test()                              # from the package's own env
-Pkg.test(test_args=["Geometry"])        # filter to one or more testsets
+```bash
+julia --project=test test/runtests.jl
 ```
+
+CI runs the same file as `julia --project=. test/runtests.jl`
+(`.github/workflows/tests.yml`). From the package's own env, `Pkg.test()`
+and `Pkg.test(test_args=["Geometry"])` work too.
 
 **Selected testsets** (fast dev iteration — substring match, case-insensitive,
 multiple patterns OK):
@@ -47,24 +50,29 @@ files share the same preamble.
 
 ## Runtime profile
 
-Last measured 2026-05-09 by Kiara (branch `test-suite-fix`, Julia 1.12.4).
-Full suite = **3m48s** / 4010 tests.
+Last measured 2026-12-03 on the v1.2.0 release branch (macOS, Julia 1.12.6, PROPOSAL tables
+already built). Full suite = **5m39s** / 4239 tests.
 
 | Testset                    | Time   | Tests |
 | -------------------------- | -----: | ----: |
-| Injection Regression       | 2m04s  |  3078 |
-| Propagation Decay Fraction |   54s  |     6 |
-| Simulation API             |   31s  |    53 |
-| CORSIKA                    |  5.7s  |   115 |
-| Frames                     |  4.3s  |   154 |
-| Geometry                   |  2.6s  |   126 |
-| Sampler Statistics         |  2.4s  |    44 |
-| Display                    |  1.2s  |    41 |
-| Proton Injection           |  1.0s  |    11 |
-| Particles                  |  0.6s  |    52 |
-| _remaining 6 testsets_     | <0.5s  |     — |
+| Injection Regression       | 2m49s  |  2929 |
+| Propagation Decay Fraction | 1m09s  |     6 |
+| Simulation API             |   55s  |    97 |
+| CORSIKA Read               |  7.4s  |   114 |
+| Julia Interfaces           |  7.2s  |    20 |
+| Earth                      |  6.3s  |    76 |
+| Geometry                   |  4.1s  |   126 |
+| Sampler Statistics         |  3.5s  |    44 |
+| Frames                     |  3.1s  |   154 |
+| CORSIKA Orchestrator       |  3.1s  |    95 |
+| Weighting                  |  2.6s  |    65 |
+| Display                    |  1.8s  |    39 |
+| Cosmic Ray Injection       |  1.8s  |    42 |
+| Config Keys                |  1.1s  |    32 |
+| Particles                  |  1.0s  |    52 |
+| _remaining 5 testsets_     |   <1s  |   348 |
 
-Three testsets account for ~92% of runtime. Skipping
+Three testsets account for ~86% of runtime. Skipping
 `Injection Regression`, `Propagation Decay Fraction`, and `Simulation API`
 drops dev iteration to roughly the JIT/precompile floor (~20s on a warm
 machine).

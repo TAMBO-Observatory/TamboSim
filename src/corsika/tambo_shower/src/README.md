@@ -9,18 +9,28 @@
 > `/n/holylfs05/LABS/arguelles_delgado_lab/Lab/TAMBO/common_software/corsika/README.md`,
 > then continue with Step 3 below.
 
-`tambo_shower` requires the `mesh-bvh-geometry-framework` branch of CORSIKA 8
-developed by Jeff Lazar, which provides `TriangularMesh`, `ObservationMesh`,
-and PLY mesh loading. These features are not yet in the CORSIKA 8 mainline.
+`tambo_shower` requires the `tambo/mesh` branch of CORSIKA 8. It is the mesh
+geometry developed by Jeff Lazar for TAMBO (`ClosedMesh`, `ObservationMesh`,
+PLY mesh loading; CORSIKA MR !753), plus fixes and speedups that are under
+review upstream separately. These features are not yet in the CORSIKA 8
+mainline.
+
+`tambo_shower` is built and tested against `tambo/mesh` at commit
+[`23449283486b5b30ade9471c431e24d3ccc1c609`](https://gitlab.iap.kit.edu/AirShowerPhysics/corsika/-/tree/23449283486b5b30ade9471c431e24d3ccc1c609),
+the source of the production binary. The branch keeps moving as those fixes go
+through review, so check out that commit rather than the branch tip. When
+`tambo_shower` moves to a newer commit, update it here.
 
 The general instructions for installing CORSIKA 8 [can be found here](https://gitlab.iap.kit.edu/AirShowerPhysics/corsika);
 the steps below are based on that resource and use CORSIKA 8's own
 `conan-install.sh` and `corsika-cmake.sh` wrappers.
 
-1. Clone the `mesh-bvh-geometry-framework` branch of CORSIKA:
+1. Clone the `tambo/mesh` branch of CORSIKA and check out the pinned commit:
     ```shell
-    git clone --recursive --branch mesh-bvh-geometry-framework \
+    git clone --recursive --branch tambo/mesh \
       https://gitlab.iap.kit.edu/AirShowerPhysics/corsika.git corsika
+    git -C corsika checkout 23449283486b5b30ade9471c431e24d3ccc1c609
+    git -C corsika submodule update --init --recursive
     ```
 
 2. CORSIKA uses Conan to manage its C++ dependencies, so you will need to
@@ -74,6 +84,7 @@ mkdir -p build
 cmake -DCMAKE_TOOLCHAIN_FILE=${CONAN_DEPENDENCIES}/conan_toolchain.cmake \
       -DCMAKE_PREFIX_PATH=${CONAN_DEPENDENCIES} \
       -Dcorsika_DIR=${CORSIKA_PREFIX}/corsika-install/lib/cmake/corsika \
+      -DCORSIKA_SOURCE_DIR=${CORSIKA_PREFIX}/corsika \
       -DCMAKE_BUILD_TYPE=RelWithDebInfo \
       -DWITH_FLUKA=ON \
       -S . \
@@ -85,6 +96,17 @@ cmake --build build
 Drop `-DWITH_FLUKA=ON` if you compiled CORSIKA without FLUKA support. With
 FLUKA, `FLUPRO` and `FLUFOR` must be set in the environment at compile time
 (see Step 1.3). The resulting binary is `build/tambo_shower`.
+
+`CORSIKA_SOURCE_DIR` points at the CORSIKA checkout from Step 1, whose git
+commit each shower records in `provenance.yaml` (see Output). An install tree
+does not know where its source lives, so pass it explicitly; when `corsika_DIR`
+is a build tree instead, it is read from that tree's `CMakeCache.txt`. Without
+it the build still succeeds, but showers record the CORSIKA commit as `unknown`.
+The commits are re-read on every `cmake --build`. The recorded CORSIKA commit is
+the checkout's HEAD, not what was installed, so after moving the checkout to a
+new commit, re-run `make install` before rebuilding `tambo_shower`. Each build
+also compares the installed CORSIKA headers with the checkout, warns if any
+differ, and records the result as `install_matches` in `provenance.yaml`.
 
 The `CMakeLists.txt` automatically detects the GCC runtime library directory
 from `${CMAKE_CXX_COMPILER}` and embeds it as an RPATH, so the binary runs
@@ -154,7 +176,9 @@ intersects each particle trajectory with the triangulated detector region, and
 orchestrator also generates the PLY mesh files from the JLD2 GCD bundle at run
 time, so no prebuilt PLYs are shipped.
 
-**Note:** the output directory must not already exist. Remove it before re-running:
+**Note:** the output directory must not already exist. Remove it before
+re-running, or pass `--force` to wipe it (`corsika_run!` does this when
+`[corsika] force_overwrite = true`):
 ```bash
 rm -rf output_dir
 ```
@@ -172,8 +196,10 @@ rm -rf output_dir
 | `--site-file` | Path to a site TOML: atmosphere layers + geomagnetic field (see `resources/sites/`) | required |
 | `--terrain-mesh` | Path to terrain PLY (ECEF m); omit to disable | (disabled) |
 | `-N` | Number of showers | 1 |
-| `-f` | Output directory name (must not exist) | required |
+| `-f` | Output directory name (must not exist unless `--force`) | required |
+| `--force` | Wipe the output directory if it already exists | off |
 | `--emcut` | Min kinetic energy of photons/electrons/positrons (GeV) | 10 |
+| `--gammacut` | Min kinetic energy of photons (GeV); overrides `--emcut` for photons only | same as `--emcut` |
 | `--hadcut` | Min kinetic energy of hadrons (GeV) | 1 |
 | `--mucut` | Min kinetic energy of muons (GeV) | 10 |
 | `--taucut` | Min kinetic energy of tau leptons (GeV) | 10 |
@@ -209,8 +235,15 @@ Output is written to `<filename>/`, one subdirectory per writer:
   emits no parquet)
 
 A top-level `config.yaml` (run configuration), `summary.yaml` (shower count,
-seed, timing) and `site.toml` (a copy of the `--site-file` input) are written
-alongside the subdirectories.
+seed, timing), `site.toml` (a copy of the `--site-file` input) and
+`provenance.yaml` are written alongside the subdirectories. `provenance.yaml`
+records the git commit of the CORSIKA source and of TamboSim (for
+`tambo_shower` itself) that the binary was built from, each with a `dirty`
+flag for modified tracked files. The CORSIKA entry also has `install_matches`,
+which is `false` when the installed headers compiled into the binary differ
+from the checkout, and `unknown` when built against a CORSIKA build tree.
+`config.yaml`'s `version` field cannot serve this purpose: it is CORSIKA's CMake
+project version, shared by every `tambo/mesh` commit.
 
 ## Notes on the terrain mesh
 
@@ -218,7 +251,8 @@ The terrain mesh can be large (~90k vertices, ~180k triangles for the Colca
 Valley site); building its BVH takes a few seconds at startup. It is
 registered as a `HomogeneousMedium` standard-rock volume (2.65 g/cm³):
 particles propagate *through* it with rock physics rather than being absorbed
-at the surface, and no readout is attached. Dedicated boundary-crossing
-processes — `RockExitRelocator`, `RockEMAbsorber`, `RockInterfaceTripwire` —
-handle the rock/air interface. Omit `--terrain-mesh` to disable the rock
-volume.
+at the surface, and no readout is attached. It is loaded as a `ClosedMesh`,
+which requires a closed, consistently oriented, outward-facing mesh and stops
+the run otherwise. CORSIKA places particles crossing the rock/air interface;
+`RockEMAbsorber` discards the EM cascade inside the rock. Omit
+`--terrain-mesh` to disable the rock volume.

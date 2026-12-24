@@ -42,8 +42,10 @@ any assertion fails.
 - **PROPOSAL interpolation tables.** Two separate sets: the Julia side (tau
   propagation during neutrino injection, `TAMBO_PROPOSAL_TABLES`) and the
   binary side (`$CORSIKA_DATA/PROPOSAL`). `1_plan.jl` fails fast with a clear
-  message if either is missing, rather than letting a run silently spend hours
-  rebuilding them.
+  message if the Julia-side set is missing, or if `CORSIKA_DATA` is set but its
+  `PROPOSAL/` is empty, rather than letting a run silently spend hours
+  rebuilding them. With `CORSIKA_DATA` unset it only warns: the binary then
+  uses its build-baked path.
 - **`julia` and `jq`** on `PATH`.
 
 Paths are set in the **SITE CONFIGURATION** block at the top of `submit.slurm`
@@ -56,7 +58,7 @@ Five configs (`configs/*.toml`):
 
 | Config | Primary | Energy | Geometry | Showers |
 |--------|---------|--------|----------|---------|
-| `cr_proton_vertical` | proton | 10 TeV | near-vertical downgoing | 5 |
+| `cr_proton_vertical` | proton | 10 TeV | near-vertical downgoing | 20 |
 | `cr_proton_vertical_crop` | proton | 10 TeV | near-vertical, terrain crop | 5 |
 | `cr_muon_skimming` | muon | 10 TeV | grazing fuzzer (azimuth 150–210°) | 8 |
 | `cr_muon_skimming_100TeV` | muon | 100 TeV | grazing, terrain crop | 2 |
@@ -94,9 +96,9 @@ all checks run against all showers:
   crossing the observation mesh are photons.
 - **Log warnings.** The shower log carries no WARN/ERROR/CRITICAL line beyond
   a curated benign allowlist — catching the non-fatal warnings tambo_shower
-  and CORSIKA can emit (a near-tangent rock exit, an obs/terrain mesh
-  mismatch, a tracker/medium node disagreement) that would otherwise leave a
-  complete-looking but wrong output.
+  and CORSIKA can emit (an obs/terrain mesh mismatch, a missing terrain mesh,
+  a logical-node desync corrected by CORSIKA's `Cascade`) that would otherwise
+  leave a complete-looking but wrong output.
 - **Determinism** (per config). A shower rerun with the same seed and binary
   produces identical output.
 - **Statistical consistency** (per config, opt-in). Median summary statistics
@@ -138,7 +140,7 @@ suite fits its runtime budget and to see which configs to trim.
 A median over a handful of showers tracks shower-to-shower fluctuation, not a
 physics regression, so only configs with enough well-developed showers are
 baselined. A config opts in with `baseline = true` in its `configs/*.toml`
-(currently the two `cr_proton_vertical*` configs); `make_baselines.jl` writes
+(currently `cr_proton_vertical`, with 20 showers); `make_baselines.jl` writes
 a baseline for those alone, and `assert_statistical_consistency` skips the
 comparison unless both the baseline and the fresh run cleared
 `MIN_BASELINE_SHOWERS` contributing showers (`assertions.jl`).

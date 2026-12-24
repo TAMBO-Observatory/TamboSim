@@ -1,4 +1,5 @@
 include("testsetup.jl")
+import TamboSim: EMinus   # used below; don't rely on another suite having imported it
 """
 Tests for the top-level simulation API:
   - inject!            frame creation, parent wiring, config storage
@@ -9,9 +10,6 @@ Tests for the top-level simulation API:
 
 const GEOMETRY_PATH = joinpath(get(ENV, "TAMBOSIM_PATH", joinpath(@__DIR__, "..")),
                                "resources", "geometry", "colca_valley_3000.jld2")
-const XS_PATH = joinpath(get(ENV, "TAMBOSIM_PATH", joinpath(@__DIR__, "..")),
-                         "resources", "cross_section_tables",
-                         "cross_sections.h5:CSMS_nutau")
 
 function _injection_config(; nevent=10)
     Dict{String,Any}(
@@ -26,7 +24,6 @@ function _injection_config(; nevent=10)
         "thetamax"    => 117.0,
         "phimin"      => 90.0,
         "phimax"      => 290.0,
-        "xs_location" => XS_PATH,
     )
 end
 
@@ -37,6 +34,8 @@ function run_simulation_api_tests()
         test_inject_q_frame_parents()
         test_inject_custom_prefix()
         test_inject_missing_nevent_errors()
+        test_inject_ignores_xs_location()
+        test_inject_flavor_matches_strategy()
         test_inject_missing_strategy_errors()
         test_inject_unknown_strategy_errors()
         test_inject_dispatches_to_protons()
@@ -129,6 +128,35 @@ function test_inject_missing_nevent_errors()
     @test_throws ErrorException inject!(frames, bad_config)
 end
 
+function test_inject_ignores_xs_location()
+    # Injection takes its cross sections from TauRunner; old configs that still
+    # name a table get a warning, and the table is never opened.
+    frames = load_frames(GEOMETRY_PATH)
+    config = merge(_injection_config(nevent=1),
+                   Dict{String,Any}("xs_location" => "no/such/table.h5:none"))
+    @test_logs (:warn, r"ignoring `xs_location`") match_mode=:any inject!(frames, config)
+end
+
+function test_inject_flavor_matches_strategy()
+    # NeutrinoInjection hands CORSIKA a τ's decay products, MuonNeutrinoInjection the
+    # muon itself: each runs one flavor, and says so before adding any frame.
+    frames = load_frames(GEOMETRY_PATH)
+    n_frames = length(frames)
+    msg(e) = sprint(showerror, e)
+    for (strategy, pdg) in (("NeutrinoInjection", 14), ("NeutrinoInjection", 12),
+                            ("MuonNeutrinoInjection", 16), ("MuonNeutrinoInjection", -12))
+        config = merge(_injection_config(nevent=1), Dict{String,Any}("strategy" => strategy, "pdg" => pdg))
+        err = try inject!(frames, config); nothing catch e; e end
+        @test err isa ErrorException
+        @test occursin("MuonNeutrinoInjection", msg(err)) && occursin("ν_e", msg(err))
+    end
+    @test length(frames) == n_frames
+    # Antineutrinos of the right flavor are fine.
+    config = merge(_injection_config(nevent=1), Dict{String,Any}("pdg" => -16))
+    inject!(frames, config)
+    @test length(frames) > n_frames
+end
+
 function test_inject_missing_strategy_errors()
     frames = load_frames(GEOMETRY_PATH)
     bad_config = _injection_config(nevent=2)
@@ -184,6 +212,7 @@ function test_initial_state_at_earth_entry()
                            haskey(f, "injection_taurunner_output_state"), q_frames)
     @test length(survived) > 0
 
+    n_moved = 0
     for q in survived
         istate  = q["injection_initial_state"]
         trstate = q["injection_taurunner_output_state"]
@@ -191,12 +220,23 @@ function test_initial_state_at_earth_entry()
         # initial_state must not be NaN
         @test !any(isnan, ustrip.(istate.position.point))
 
-        # The two positions must be distinct — initial is at Earth entry,
-        # taurunner_output is wherever TauRunner's stopping condition fired
-        # (somewhere along the path through the Earth, not necessarily near
-        # the detector).
+        # initial is at Earth entry; taurunner_output is the neutrino at its stop
+        # (`_neutrino_stop`), somewhere along the path through the Earth.
         disp = trstate.position.point .- istate.position.point
         dist = sqrt(sum(ustrip.(u"m", disp).^2))
+
+        # A neutrino can stop where it entered: it stops once the rest of its
+        # track is within its stop distance (for ν_τ, the τ box at its energy,
+        # capped at λ_ν/100). On a downgoing track whose only rock is the valley
+        # wall opposite the detector, that can be the whole column, so the
+        # neutrino is handed on unchanged at Earth entry and the forced
+        # interaction places the vertex.
+        if dist == 0
+            @test trstate.pdg == istate.pdg
+            @test trstate.energy == istate.energy
+            continue
+        end
+        n_moved += 1
         @test dist > 1.0   # at least 1 metre apart
 
         # The displacement from initial → taurunner_output must be parallel to
@@ -206,6 +246,8 @@ function test_initial_state_at_earth_entry()
         cross_mag = sqrt(sum((d_hat × disp_hat).^2))
         @test cross_mag < 1e-4
     end
+    # Most events cross enough rock for the neutrino to move before it stops.
+    @test n_moved > 0
 end
 
 # =============================================================================
@@ -222,7 +264,6 @@ function test_proposal_config_stored()
     proposal_config = Dict{String,Any}(
         "seed"        => 7,
         "vcut"            => 0.5,
-        "do_interpolate"  => true,
         "do_continuous"   => true,
         "tablespath"      => joinpath(get(ENV, "TAMBOSIM_PATH", joinpath(@__DIR__, "..")),
                                       "resources", "proposal_tables"),
@@ -232,6 +273,9 @@ function test_proposal_config_stored()
     m_frame = TamboSim._get_last_frame(frames, 'M')
     @test haskey(m_frame.data, "proposal")
     @test m_frame.data["proposal"]["vcut"] == 0.5
+    # The injection stamp on the same M frame is kept alongside it.
+    @test keys(m_frame.data["provenance"]) ⊇ Set(["injection", "proposal"])
+    check_tambosim_provenance(m_frame.data["provenance"]["proposal"]["tambosim"])
 end
 
 function test_proposal_output_keys()
@@ -245,7 +289,6 @@ function test_proposal_output_keys()
     proposal_config = Dict{String,Any}(
         "seed"        => 7,
         "vcut"            => 0.5,
-        "do_interpolate"  => true,
         "do_continuous"   => true,
         "tablespath"      => joinpath(get(ENV, "TAMBOSIM_PATH", joinpath(@__DIR__, "..")),
                                       "resources", "proposal_tables"),
@@ -274,8 +317,8 @@ function test_proposal_skips_below_rest_energy()
 
     # Replace one Q frame's injection_final_state with a sub-rest-energy
     # electron (0.1 MeV total energy < 0.511 MeV rest energy). The guard
-    # should skip it with a warning while leaving normal-energy frames
-    # propagated as usual.
+    # (`_near_rest`, shared with injection) should skip it with a warning
+    # while leaving normal-energy frames propagated as usual.
     target = first(q_frames)
     orig = target["injection_final_state"]
     target["injection_final_state"] = Particle(EMinus, 0.1u"MeV", orig.position, orig.direction)
@@ -283,13 +326,12 @@ function test_proposal_skips_below_rest_energy()
     proposal_config = Dict{String,Any}(
         "seed"        => 7,
         "vcut"            => 0.5,
-        "do_interpolate"  => true,
         "do_continuous"   => true,
         "tablespath"      => joinpath(get(ENV, "TAMBOSIM_PATH", joinpath(@__DIR__, "..")),
                                       "resources", "proposal_tables"),
     )
 
-    @test_logs (:warn, r"rest energy") match_mode=:any proposal_propagation!(frames, proposal_config)
+    @test_logs (:warn, r"too close to rest") match_mode=:any proposal_propagation!(frames, proposal_config)
 
     # The mutated low-energy Q frame must not gain proposal output keys.
     @test !haskey(target, "proposal_final_state")
@@ -428,11 +470,11 @@ function test_relativize_nested_dict()
     pkg_root = get_tambosim_path()
     d = Dict{String,Any}(
         "injection" => Dict{String,Any}(
-            "xs_location" => "_TAMBOSIM_PATH_/resources/xs.h5"
+            "tablespath" => "_TAMBOSIM_PATH_/resources/proposal_tables"
         )
     )
     relativize!(d)
-    @test d["injection"]["xs_location"] == "$pkg_root/resources/xs.h5"
+    @test d["injection"]["tablespath"] == "$pkg_root/resources/proposal_tables"
 end
 
 function test_relativize_non_string_value_untouched()
